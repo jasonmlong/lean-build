@@ -36,7 +36,7 @@ REVIEW = {
     1: "One reviewer from a different vendor than the coder: one round plus one confirming round.",
     2: "One reviewer, iterated until a round has no critical, high or medium finding "
        "and the senior-developer verdict is 'impressed'.",
-    3: "Two independent reviewers, iterated until both clear the bar, then one fresh full pass.",
+    3: "Codex in parts, iterated until clean, then one end pass by a second vendor (Gemini; z.ai while Gemini has no credits).",
 }
 
 

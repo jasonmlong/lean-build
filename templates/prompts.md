@@ -85,24 +85,34 @@ Report in under 150 words: commit SHAs, one line per finding or criterion, which
 Anything longer goes in a file; give the path. Message the conductor when done.
 ```
 
-## 5. Adversarial review round
+## 5. Adversarial review round (one prompt per part)
+
+Split the epic into about 8 parts of 8 to 14 files each, by area, and write one of these per
+part. Codex runs every middle round; the end pass (Gemini, or z.ai while Gemini has no
+credits) uses the same prompt once at the end. z.ai cannot read files, so for z.ai paste the
+diff and the test files under the last line instead of giving the git command.
 
 ```
-Review the diff below as a senior developer who has to maintain it. This is round N.
-Check for general issues, security, code quality and maintainability, and say whether a
-senior developer would be impressed with this code. It does not proceed unless they would.
-PURPOSE OF THE LANE IN TWO SENTENCES.
-Changed since last round: WHAT WAS FIXED. Look for regressions those fixes introduced.
+Review this part of an epic as a senior developer who has to maintain it. This is round N,
+part PART NAME. Check for general issues, security, code quality and maintainability, and say
+whether a senior developer would be impressed with this code. It does not proceed unless they
+would.
+WHAT THE EPIC DOES, IN TWO SENTENCES.
+Files in this part: FILE LIST. Read `git diff BASE HEAD -- FILES` and the files themselves.
+Earlier rounds' findings, all fixed, each with its invariant and proving test: LIST.
+Do not re-raise a fixed finding unless its fix is wrong or incomplete; if so, say which.
 
 Already enforced, do not report: the lint rules in LINT_CONFIG, and every invariant in
 .lbo/invariants.md (read it; if you think one is false, say which and show the code).
 
-Look hardest at: races and lock order, two requests at once, retries and partial failure,
-tenant or business scoping on every read and write, migrations on real data, and tests that
-would still pass with the fix removed. Read the test files as well as the source.
+Look for: security (auth, tenant isolation, injection, secrets), bugs (races and lock order,
+two requests at once, error paths and partial failure, data loss, paying or sending twice),
+migrations on real data, code quality, and tests that would still pass with the fix removed.
+Read the test files as well as the source. Give file:line evidence for every finding.
+If the code meets the bar, say impressed. Do not raise speculative findings to fill the list.
 
 Return JSON and nothing else:
-{"verdict": "impressed" | "indifferent" | "annoyed", "why": "one sentence",
+{"verdict": "impressed" | "not yet" | "annoyed", "why": "one sentence",
  "findings": [{"severity": "critical|high|medium|low",
                "class": "pattern|convention|semantic|test-gap",
                "file": "path", "title": "the defect in one sentence",
@@ -115,9 +125,10 @@ written in CLAUDE.md; "test-gap" for a missing or vacuous test; otherwise "seman
 DIFF AND THE TEST FILES IT TOUCHES:
 ```
 
-Save the reply to a file, then: `python LBO finding import FILE --round N --reviewer NAME`.
+Save each part's reply as `.lbo/reviews/<lane>-code-r<N>-<reviewer>-<part>.json`, then:
+`python LBO finding import FILE --round N --reviewer NAME`.
 
-## 6. Design question (the same kind of bug for more than two rounds in a row, or round four)
+## 6. Design question (the same kind of bug comes back a second round, or round four, or rounds circle)
 
 Ask the reviewer that raised the findings.
 

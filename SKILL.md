@@ -48,6 +48,8 @@ LBO run --name NAME --scope focused|full --tier N [--cwd DIR] [--timeout MIN] --
 
 `LBO run` blocks until the command ends, writes the whole output to `.lbo/runs/`, prints the last lines and the result, and records the duration. Start it as a background task and wait for the notice. **Never write a sleep-and-grep loop on a log.**
 
+**Big, small, big across a review.** One baseline full run at the start. During the rounds, each fix runs only its new test (with the expect-fail proof) plus the tests covering the edited files (`LBO tests --tier 0`); no full suites between rounds. One closing full run once the review is clean. Every run goes through `LBO run --timeout N`; that kills only the client, so also bound the container itself (a per-test timeout plus a container-level limit) and stop any container you start.
+
 | Tier | When | What runs |
 | --- | --- | --- |
 | 0 | Inside a coding agent's loop | Lint on changed files, the tests it touched, tests matched to changed files |
@@ -73,26 +75,39 @@ LBO level --labels LABELS [--refuted]
 | 0 | Copy, layout, config, small inbox items | Gates only |
 | 1 | Isolated UI, bounded single-module changes | One reviewer, one round plus one confirming round |
 | 2 | Standard backend, three or more modules | One reviewer, iterated to a clean verdict |
-| 3 | Auth, tenant isolation, money, concurrency, migrations, data deletion | Two vendors, iterated until both are clean, then a fresh full pass |
+| 3 | Auth, tenant isolation, money, concurrency, migrations, data deletion | Codex in parts until clean, then the end pass by a second vendor (section 6) |
 
 The diff can only raise the level: sensitive paths force level 3, a large diff or a refuted assumption adds one. Every epic with two or more lanes also gets a review of the merge itself.
 
-**The standing rule, which the levels serve and never weaken:** after each epic, run an iterative adversarial review with two independent reviewers (Codex, and z.ai when it has credits; see section 6) that checks for general issues, security, code quality and maintainability, and whether a senior developer would be impressed with the code. Do not proceed unless a senior developer would be impressed. If the same bug or the same kind of bug comes back for more than two rounds in a row, ask the reviewer that raised it how to fix it. Recurring issues are usually architectural, so do things the right way, not just the fast way, unless told to do it the fast way.
+**The standing rule, which the levels serve and never weaken:** after each epic, run an iterative adversarial review that checks for general issues, security, code quality and maintainability, and whether a senior developer would be impressed with the code. Do not proceed unless a senior developer would be impressed. If the same bug or the same kind of bug comes back a second round, ask the reviewer that raised it how to fix it before coding. Recurring issues are usually architectural, so do things the right way, not just the fast way, unless told to do it the fast way.
 
-So: every epic gets the review with both reviewers on its merged diff, whatever the levels of its lanes. The level decides how much review a lane gets on the way there.
+**Who reviews when (Jason, 30 November 2026; replaces every older "z.ai is the second reviewer" rule):**
+
+1. **Codex reviews every middle round.** It is the primary reviewer and finds most of the real high and medium issues. Split the work into parts (below) and run the parts in parallel.
+2. **One second-opinion pass at the end.** When a Codex round reports no critical, high or medium, run one pass over every part with the end reviewer, verify each of its findings yourself, fix what is real, and confirm the fixes with a narrow Codex round.
+   - The end reviewer is **Gemini 4 Neon through Jason's Antigravity subscription** (section 6). On real code it found serious issues Codex had missed, including two that would have broken production.
+   - **While Gemini has no credits, the end pass is z.ai.** z.ai never runs in the middle rounds: it is several times slower, allows one call at a time and finds mostly lows.
+3. **A vendor never reviews its own code.** If Codex wrote a lane, review it with Gemini (or z.ai) plus Claude instead.
+
+So: every epic gets Codex on its merged diff, in parts, until clean, then the end pass, whatever the levels of its lanes. The level decides how much review a lane gets on the way there.
+
+**Review in parts.** Split an epic's changes into about 8 parts of 8 to 14 files each, by area (for example: write guard, paid work, capture, Undo, frontend). A whole-epic prompt gives shallow findings. One prompt per part (prompt 5): what the epic does, the files in the part, the `git diff <base> HEAD -- <files>` to read, the earlier rounds' findings marked fixed with their invariant and proving test, not to re-raise a fixed finding unless its fix is wrong or incomplete (and to say which), what to look for, and "if the code meets the bar, say impressed; do not raise speculative findings to fill the list". Store each answer as `.lbo/reviews/<lane>-code-r<N>-<reviewer>-<part>.json` and import it.
 
 Rules for every round:
 
 - **Gates first.** No reviewer sees a lane until tier 1 is green.
-- **A different vendor from the coder.** The stronger reviewer is the default lane reviewer (in the baseline that was Codex: it reproduced failures and had the fewest findings recorded as wrong). The second reviewer joins at level 3 and on every epic review.
+- **A different vendor from the coder.** Codex is the default lane and middle-round reviewer (in the baseline it reproduced failures and had the fewest findings recorded as wrong). The end reviewer joins once, at the end of every epic review and of every level 3 lane.
 - **Right over fast.** When a finding points at the structure (who owns a lock, where a check lives, two copies of one rule), fix the structure. Do not add a patch per symptom to save a round.
 - **Use prompt 5.** It names what is already enforced, points at `.lbo/invariants.md`, includes the test files, and asks for JSON. Give a focused diff or named files, never the whole epic.
 - **Log the round**: `LBO finding import FILE --round N --reviewer NAME`. A clean round is logged the same way with an empty list.
 - **Verify every finding before acting**, then record it: `LBO finding dispose --id ID --real yes|no --became fix|rule|test|invariant|declined`. Reviewers are confidently wrong sometimes, and an unrecorded disposition cannot be measured later.
 - **Every fix carries a test proven to fail without it.** Commit, revert the fix in a way that reproduces the bug, see the test fail, restore. Check the reverted line is present before trusting a failure.
-- **Done** means a round with nothing critical, high or medium, and the verdict "impressed". Fix that round's lows and stop.
+- **Done** means a round with nothing critical, high or medium, and the verdict "impressed". Fix that round's lows and stop. Never stop short, and never turn an open finding into a follow-up ticket: fixing it later does not solve the problem.
+- **Handle end-pass findings with care.** Gemini is precise (29 of 29 findings real or partly real in our trial) but rates about half one level too high and repeats an issue across parts. Before fixing, mark each REAL, PARTLY REAL or WRONG against the code, set the severity yourself, merge duplicates and check a later commit has not already fixed it. Rejected findings get a disposition with evidence and are named in the next round's prompt.
+- **Close each real finding with four things:** the code fix (following the design, not a widened bypass), a new test proven with `LBO run --expect-fail`, an invariant line in `.lbo/invariants.md`, and `LBO finding dispose`.
+- **Many findings: up to three parallel fix lanes** split by file area, each in its own worktree and branch, its own test database and container prefix. Only one lane may add migrations. Merge the side branches back into the lane branch afterwards; the `.lbo` ledgers are append-only, so keep every line from both sides.
 - **Narrow the confirming rounds** to the fixes and the new diff once a lane is down to one or two findings. Tell each round what changed and ask for regressions in the fixes.
-- **When the same bug or the same kind of bug has come back for more than two rounds in a row, stop patching.** Ask the reviewer that raised it how it would fix it (prompt 6), give that design to the fix agent with "build exactly this", and add its invariants to the invariants file. Do the same at round four if a lane is still not clean, even when the findings differ. Do not wait for round ten.
+- **When the same bug or the same kind of bug comes back a second round, stop patching.** Ask the reviewer that raised it how it would fix it (prompt 6), give that design to the fix agent with "build exactly this", and add its invariants to the invariants file. Do the same at round four if a lane is still not clean, even when the findings differ, and whenever rounds start to circle. Do not wait for round ten.
 - **After more than about five rounds, close with one fresh full pass** (prompt 7).
 
 What each kind of finding becomes:
@@ -116,20 +131,40 @@ What each kind of finding becomes:
 | Conductor, tickets, design | Claude, strongest model, interactive | |
 | Hard coding: security, money, concurrency, migrations, cross-cutting | Claude subagent | |
 | Bounded coding with tests given | The project's bulk coder if one is configured, else a cheaper Claude model | A vendor never reviews its own code |
-| Assumption check, review | Codex | Its quota is the one to protect |
-| Second reviewer at level 3 and on every epic review | z.ai, when it has credits | Include test files in its prompt. Without z.ai credits, Codex reviews alone, and the epic review closes with a fresh full Codex pass (prompt 7) |
+| Assumption check, every middle review round | Codex | In parts, in parallel. Its quota is the one to protect |
+| End-of-epic pass (and end of a level 3 lane) | Gemini 4 Neon via Antigravity, on Jason's subscription | Once, over every part. About 10 calls per quota window, so spend it here only |
+| End-of-epic pass while Gemini has no credits | z.ai | Never in the middle rounds (too slow) |
 | Cheap single-reviewer round at level 1 | Codex | Still a different vendor from the coder |
 
-**Never use Gemini** (Jason, 22 November 2026: too expensive). It briefly replaced z.ai that day; that is reversed. The key folder `C:\Users\jason\Documents\GitHub\gemini-key\` stays on disk, unused.
+**Gemini only through the subscription, never the paid API** (Jason, 30 November 2026). The 22 November "never Gemini, too expensive" rule was about the paid API key and is replaced. `GEMINI_API_KEY` must not be set in any environment; the key file in `C:\Users\jason\Documents\GitHub\gemini-key\` stays on disk, unused, and its `gemini-review.sh` (which injects the key) is not used. The old `gemini` CLI's personal sign-in is retired by Google; Antigravity (`agy`) is the subscription path.
 
-Use the reviewer commands recorded in the project's CLAUDE.md. Treat a quota error as "pause this lane, continue the others" and say which plan stalled.
+Use the reviewer commands recorded in the project's CLAUDE.md where they differ. Treat a quota error as "pause this lane, continue the others" and say which plan stalled.
 
-### Calling Codex
+### Calling Codex (every middle round)
 
-- **The CLI, read-only, from the worktree:** `codex exec -s read-only -o <answer file> - < <prompt file>`. Prompt 5 works with it as it is, since it asks for JSON.
+- **One part per call, all parts in parallel** as background jobs, from the repo or worktree directory. Each takes about 13 minutes:
+  `timeout 3600 codex exec --skip-git-repo-check -s read-only -c model_reasoning_effort="high" -o <answer file> - < <prompt file>`
+  Close stdin to the prompt file as shown; with an open stdin it waits forever.
+- **Runner:** `bash C:\Users\jason\Documents\GitHub\review-runners\codex-run.sh <repo> <prompt> <out>` extracts the JSON and says RERUN when it can't.
+- **Rerun a part once** if its output is empty, is not JSON, or was blocked by Codex's cyber-risk filter.
 - **Not the Codex MCP server:** it has failed to connect in Claude Code sessions. Use the CLI.
-- **Log the round** with `LBO finding import <answer file> --round N --reviewer codex`.
-- **Ask for the senior-developer verdict outright** (impressed, indifferent or annoyed, and why) and treat "annoyed" as a finding.
+- **Log each part** with `LBO finding import <answer file> --round N --reviewer codex`.
+- **Ask for the verdict outright** (impressed, not yet or annoyed, and why) and treat "annoyed" as a finding.
+
+### Calling Gemini (the end pass)
+
+- **Runner:** `bash C:\Users\jason\Documents\GitHub\review-runners\gemini-run.sh <repo> <prompt> <out> <base commit> [model]`. It removes `GEMINI_API_KEY` and `GOOGLE_API_KEY`, writes `git diff <base> HEAD` to a file, and runs:
+  `agy --model gemini-4-neon-high --mode plan --print-timeout 3600s --settings '{"permissions":{"allow":["read_file(*)"]}}' -p="Read the code review instructions in <prompt file> and follow them exactly ... You may only read files: do not run any commands ... The diff is in <diff file> ..."`
+  The binary is `C:\Users\jason\AppData\Local\agy\bin\agy.exe`, signed in as jasonmlong@gmail.com.
+- **Read-only:** `--mode plan`. Asked to write a file it only drafts a plan, so tell it not to plan and to reply with the answer.
+- **Permissions:** headless agy auto-denies any tool that needs a prompt, and one denial ends the run with empty output. Grant only `read_file(*)`, tell it to run no commands, and give it the diff as a file.
+- **Pass the prompt as a file** with `-p="..."` (attached with `=`): a bare `-p` swallows the next flag, and long inline prompts exceed the Windows command-line limit.
+- **Speed and quota:** about 4 to 10 minutes per part, parts can run in parallel; about 10 calls per window, then exit 3 with `RESOURCE_EXHAUSTED (429) Individual quota reached`, reset about 4 hours later. Rerun any part that hit the limit after the reset.
+
+### Calling z.ai (end pass only, while Gemini has no credits)
+
+- `node C:\Users\jason\Documents\GitHub\zai-key\zai-review.mjs <context.md> <diff file> <out.json>`: OpenAI-compatible endpoint `https://api.z.ai/api/coding/paas/v4/chat/completions`, key `Z_KEY` from `C:\Users\jason\Documents\GitHub\zai-key\.env.local` (never printed), model `glm-5.3`, `max_tokens` 64000, `stream: true` (long reviews time out without streaming).
+- It cannot read files: the diff and the test files go in the prompt. One call at a time. Test it with a tiny request before assuming it has no credits.
 
 ## 7. Survive resets, and close out
 
@@ -137,6 +172,9 @@ Use the reviewer commands recorded in the project's CLAUDE.md. Treat a quota err
 - **Do not re-litigate settled decisions or re-run checks whose results are recorded.**
 - **Wake-ups cost the conductor.** Prefer one agent working through a sequence and reporting once. Batch related lanes so their reports arrive together.
 - **Clear out finished worktrees.** Old lane folders have filled tens of gigabytes on one project. When a lane is merged, and again at the end of every build, run `LBO worktrees` (add `--sizes` to see the space). It lists each lane worktree as safe to remove (merged into the base branch, nothing uncommitted) or kept, with the reason. Run `LBO worktrees --remove` to remove the safe ones; it never touches a worktree with uncommitted files or unmerged commits. Tell the user what was removed and what was kept and why. Anything kept for more than a few days needs a decision from the user, not silence. Never delete a worktree folder by hand.
+- **Commit and push often:** each green fix, and at least hourly. Unfinished work goes up as a labelled `wip(...)` commit that passes the pre-commit hook. Push lane branches only; never push or merge to main, deploy, or SSH to production (Jason does that). Never use `git stash`.
+- **One agent per worktree**, and an agent never spawns helpers in its own worktree. Briefs end with a report of about 150 words so the conductor's context stays small.
+- **Watchdog while lanes run:** an hourly check for stalls (no run, review or commit for 90 minutes), uncommitted work older than an hour, branches ahead of their remote, and stuck containers.
 - **At a pause or the end:** stop every agent with background work, check for leftover servers and test runs by port and process, push every branch, update the state file, and run `LBO report`. Give the user its numbers: rounds per lane, findings by class, findings recorded as wrong per reviewer, test hours, escapes.
 
 ## 8. Environment traps go in every brief
