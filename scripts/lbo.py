@@ -19,9 +19,12 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import pathlib
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -334,37 +337,115 @@ def cmd_tests(a):
 
 # ---------------------------------------------------------------- run
 
+WINDOWS = sys.platform == "win32"
+# Seconds a timed-out POSIX process group gets between SIGTERM and SIGKILL.
+KILL_GRACE = 5
+
+
+def command_line(cmd):
+    """One argument is a shell line, used as given. Several are quoted for the platform's shell,
+    so spaces, quotes, $, ;, | and * reach the program literally."""
+    if len(cmd) == 1:
+        return cmd[0]
+    return subprocess.list2cmdline(cmd) if WINDOWS else shlex.join(cmd)
+
+
+def run_id(name, stamp):
+    """A name a run's containers can carry. Docker and Compose both accept it."""
+    slug = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-_")[:40] or "run"
+    return f"lbo-{slug}-{stamp}"
+
+
+def kill_tree(p):
+    """Stop the command and everything it started."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+        return
+    # The command leads its own session (start_new_session), so its group holds every
+    # descendant that did not leave it, including ones that ignore SIGTERM.
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.time() + KILL_GRACE
+    while time.time() < deadline:
+        p.poll()
+        try:
+            os.killpg(p.pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def remove_containers(rid):
+    """Remove Docker containers a timed-out run left behind: those named after the run
+    (exactly, or with a '-' or '_' suffix as Compose adds) or labelled lbo.run=<run id>."""
+    exe = shutil.which("docker")
+    if not exe:
+        return []
+
+    def docker(*args):
+        try:
+            r = subprocess.run([exe, *args], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    names = docker("ps", "-a", "--format", "{{.Names}}")
+    if names is None:
+        return []
+    found = {n for n in names.split() if n == rid or n.startswith((rid + "-", rid + "_"))}
+    labelled = docker("ps", "-a", "--filter", f"label=lbo.run={rid}", "--format", "{{.Names}}")
+    found.update((labelled or "").split())
+    if found:
+        docker("rm", "-f", *sorted(found))
+    return sorted(found)
+
+
 def cmd_run(a):
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     if not cmd:
         sys.exit("lbo: give the command after --")
-    line = cmd[0] if len(cmd) == 1 else subprocess.list2cmdline(cmd)
+    line = command_line(cmd)
     logs = lbo_dir() / "runs"
     logs.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     log = logs / f"{re.sub(r'[^A-Za-z0-9_.-]', '-', a.name)}-{stamp}.log"
     cwd = str(root() / a.cwd) if a.cwd else str(root())
+    rid = run_id(a.name, f"{stamp}-{os.getpid()}")
+    env = dict(os.environ, LBO_RUN_ID=rid)
     t0 = time.time()
     code = None
+    removed = []
     with open(log, "w", encoding="utf-8", errors="replace") as fh:
-        p = subprocess.Popen(line, shell=True, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT)
+        p = subprocess.Popen(line, shell=True, cwd=cwd, env=env, stdout=fh,
+                             stderr=subprocess.STDOUT, start_new_session=not WINDOWS)
         try:
             code = p.wait(timeout=a.timeout * 60 if a.timeout else None)
         except subprocess.TimeoutExpired:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
-            else:
+            kill_tree(p)
+            try:
+                p.wait(timeout=KILL_GRACE + 30)
+            except subprocess.TimeoutExpired:
                 p.kill()
+            removed = remove_containers(rid)
             code = 124
     secs = round(time.time() - t0, 1)
     # --expect-fail is for proving a test fails without its fix: failing is the good outcome.
     good = (code not in (0, 124)) if a.expect_fail else (code == 0)
     append("runs.jsonl", {"at": now(), "name": a.name, "lane": branch(), "tier": a.tier,
                           "scope": "proof" if a.expect_fail else a.scope, "seconds": secs,
-                          "exit": code, "ok": good, "cmd": line[:500],
+                          "exit": code, "ok": good, "cmd": line[:500], "run_id": rid,
                           "log": str(log.relative_to(root())).replace("\\", "/")})
     tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-a.tail:]
     print("\n".join(tail))
+    if removed:
+        print(f"[lbo] removed containers left by the run: {', '.join(removed)}")
     if code == 124:
         state = "TIMED OUT"
     elif a.expect_fail:
@@ -433,7 +514,7 @@ def dir_size(path):
     stack = [str(path)]
     while stack:
         try:
-            with __import__("os").scandir(stack.pop()) as it:
+            with os.scandir(stack.pop()) as it:
                 for e in it:
                     try:
                         if e.is_dir(follow_symlinks=False):
