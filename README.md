@@ -62,6 +62,7 @@ Run from anywhere inside a project checkout or worktree. `LBO` is `python <skill
 | `LBO level --labels ui,bounded` | Review level (0 to 3) for the current diff, with the reasons |
 | `LBO tests --tier 1` | The test commands to run for the current diff at a tier (0 to 3) |
 | `LBO run --name N --scope focused --tier 1 [--timeout MIN] -- CMD` | Run CMD to completion, log it, print the tail, record the time |
+| `LBO run --scope full --reason "WHY" ...` | A lane gets two full runs; a third is refused unless `--reason` is given, and the reason is recorded and shown by `LBO report` |
 | `LBO run --expect-fail ...` | A proof run: the command is meant to fail (a test without its fix) |
 | `LBO finding import FILE --round 2 --reviewer codex` | Log a reviewer's findings from JSON |
 | `LBO finding dispose --id ID --real no --became declined` | Record what happened to a finding |
