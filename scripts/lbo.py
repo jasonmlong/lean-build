@@ -426,10 +426,25 @@ def remove_containers(rid):
     return sorted(found - left), problems
 
 
+FULL_RUNS_PER_LANE = 2
+
+
+def full_runs(lane):
+    return [r for r in read_rows("runs.jsonl") if r.get("scope") == "full" and r.get("lane") == lane]
+
+
 def cmd_run(a):
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     if not cmd:
         sys.exit("lbo: give the command after --")
+    reason = (a.reason or "").strip()
+    if a.reason is not None and not reason:
+        sys.exit("lbo: --reason needs some text")
+    if a.scope == "full" and not a.expect_fail and not reason:
+        done = len(full_runs(branch()))
+        if done >= FULL_RUNS_PER_LANE:
+            sys.exit(f'lbo: lane {branch()} has had {done} full runs (the limit is '
+                     f'{FULL_RUNS_PER_LANE}); add --reason "<why another full run>" to run one more.')
     line = command_line(cmd)
     logs = lbo_dir() / "runs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -460,7 +475,8 @@ def cmd_run(a):
     append("runs.jsonl", {"at": now(), "name": a.name, "lane": branch(), "tier": a.tier,
                           "scope": "proof" if a.expect_fail else a.scope, "seconds": secs,
                           "exit": code, "ok": good, "cmd": line[:500], "run_id": rid,
-                          "log": str(log.relative_to(root())).replace("\\", "/")})
+                          "log": str(log.relative_to(root())).replace("\\", "/"),
+                          **({"reason": reason} if reason else {})})
     tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-a.tail:]
     print("\n".join(tail))
     if removed:
@@ -692,6 +708,15 @@ def cmd_report(a):
             bad = sum(1 for r in rs if not r.get("ok", r.get("exit") == 0))
             what = "passed when they should have failed" if scope == "proof" else "failed or timed out"
             print(f"  {scope:<8} {len(rs):>4} runs  {hrs:6.1f} h  {bad} {what}")
+    lanes = {}
+    for r in runs:
+        if r.get("scope") == "full":
+            lanes.setdefault(r.get("lane") or "unknown", []).append(r)
+    if lanes:
+        print("\nFull runs per lane (reasons given for runs beyond the limit):")
+        for lane, rs in sorted(lanes.items()):
+            reasons = "; ".join(r["reason"] for r in rs if r.get("reason"))
+            print(f"  {len(rs):>3}  {lane}" + (f"  [{reasons}]" if reasons else ""))
 
 
 # ---------------------------------------------------------------- cli
@@ -724,6 +749,7 @@ def main():
     p.add_argument("--scope", choices=["full", "focused", "other"], default="other")
     p.add_argument("--cwd", help="folder relative to the repo root")
     p.add_argument("--timeout", type=float, help="minutes")
+    p.add_argument("--reason", help="why this lane needs a third or later full run")
     p.add_argument("--tail", type=int, default=40)
     p.add_argument("--expect-fail", action="store_true",
                    help="a proof run: the command is meant to fail (test without its fix)")
