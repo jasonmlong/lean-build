@@ -166,7 +166,8 @@ Use the reviewer commands recorded in the project's CLAUDE.md where they differ.
 
 ### Calling z.ai (end pass only, while Gemini has no credits)
 
-- `node <setup>/tools/zai-review/zai-review.mjs <context.md> <diff file> <out.json>`: OpenAI-compatible endpoint `https://api.z.ai/api/coding/paas/v4/chat/completions`, key `Z_KEY` from `<setup>/tools/zai-review/.env.local` (git-ignored, mode 600 on Linux, never printed), model `glm-5.3`, `max_tokens` 64000, `stream: true` (long reviews time out without streaming).
+- `node <setup>/tools/zai-review/zai-review.mjs <context.md> <diff file> <out.json>`: OpenAI-compatible standard (pay as you go) endpoint `https://api.z.ai/api/paas/v4/chat/completions`, key `Z_API_KEY` (the old `Z_KEY` line still works) from the file named by `ZAI_KEY_FILE`, default `<setup>/tools/zai-review/.env.local` (git-ignored, mode 600 on Linux, never printed), model `glm-5.3`, `max_tokens` 64000, `stream: true` (long reviews time out without streaming).
+- The key must be a z.ai Standard API key with pay as you go balance. Never use a coding-plan key: a z.ai coding-plan subscription is for z.ai's supported tools only, and z.ai does not allow it from scripts like this one. A 401 means the key is wrong or has stray characters; a 429 with code 1113 means no balance or a coding-plan key.
 - It cannot read files: the diff and the test files go in the prompt. One call at a time. Test it with a tiny request before assuming it has no credits.
 
 ## 7. Survive resets, and close out
