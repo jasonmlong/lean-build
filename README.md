@@ -27,10 +27,10 @@ So the process puts its effort into the ticket and the design before coding, int
 The repository root is the skill folder. Clone it into your Claude Code skills directory:
 
 ```bash
-git clone <this repo's URL> ~/.claude/skills/lean-build
+git clone <this repo's URL> "$HOME/.claude/skills/lean-build"
 ```
 
-On Windows the folder is `%USERPROFILE%\.claude\skills\lean-build`.
+The same line works in bash on Linux and macOS and in PowerShell on Windows, where the folder is `%USERPROFILE%\.claude\skills\lean-build`. Write `$HOME`, not `~`: Windows PowerShell 5.1 passes `~` to native programs unexpanded.
 
 Requirements: Python 3.9 or newer, and git.
 
@@ -39,8 +39,10 @@ Requirements: Python 3.9 or newer, and git.
 From inside the project's git checkout:
 
 ```bash
-python ~/.claude/skills/lean-build/scripts/lbo.py init
+python "$HOME/.claude/skills/lean-build/scripts/lbo.py" init
 ```
+
+(On Linux the interpreter may be `python3`.)
 
 This creates a `.lbo/` folder with a `config.json` to fill in. The config describes your test suites and how to run them, which paths are sensitive, which tests always run, and which hostnames are production. See [docs/config.md](docs/config.md).
 
@@ -59,7 +61,7 @@ Run from anywhere inside a project checkout or worktree. `LBO` is `python <skill
 | `LBO init` | Create `.lbo/` with a config template |
 | `LBO level --labels ui,bounded` | Review level (0 to 3) for the current diff, with the reasons |
 | `LBO tests --tier 1` | The test commands to run for the current diff at a tier (0 to 3) |
-| `LBO run --name N --scope focused --tier 1 -- CMD` | Run CMD to completion, log it, print the tail, record the time |
+| `LBO run --name N --scope focused --tier 1 [--timeout MIN] -- CMD` | Run CMD to completion, log it, print the tail, record the time |
 | `LBO run --expect-fail ...` | A proof run: the command is meant to fail (a test without its fix) |
 | `LBO finding import FILE --round 2 --reviewer codex` | Log a reviewer's findings from JSON |
 | `LBO finding dispose --id ID --real no --became declined` | Record what happened to a finding |
@@ -92,6 +94,8 @@ Tests are matched to changed source files by file name, unless a suite configure
 ## Safety
 
 - **A "full" test command is dangerous until you have read it.** On first use of this tool, a bare end-to-end "run everything" command executed specs that were hard-coded to a production site. List production hostnames in `prod_hosts`: the script then refuses to select any test file that names one and warns before a full run. Make each `full` command name the folders it may run.
+- `LBO run --timeout` stops the whole command on a timeout: the process tree on Windows (`taskkill /T`), the process group on Linux and macOS (SIGTERM, then SIGKILL after 5 seconds, so children that ignore SIGTERM go too). It also removes Docker containers named after the run: the command gets `LBO_RUN_ID` in its environment, and a container named `$LBO_RUN_ID`, `$LBO_RUN_ID-<suffix>` or `$LBO_RUN_ID_<suffix>` (a Compose project of that name), or labelled `lbo.run=$LBO_RUN_ID`, is removed with `docker rm -f`.
+- A single argument after `--` is a shell line and is run as given. With several, on Linux and macOS each reaches the program as written (`shlex.join`). On Windows they are joined with `list2cmdline` and run by `cmd.exe`, which still reads `|`, `&`, `<`, `>` and `^` in an unquoted argument.
 - `LBO worktrees --remove` only removes worktrees that are merged into the base branch and have no uncommitted or untracked files. It never forces.
 - The script never pushes, merges, deploys or calls a network service. It reads git, runs the commands you configure, and writes under `.lbo/`.
 - The process grants no deploys and no merges to a production branch. Your project's own approval rules apply.

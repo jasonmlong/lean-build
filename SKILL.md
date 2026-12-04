@@ -35,7 +35,7 @@ For any ticket that writes data, the **State and concurrency** block of the temp
 - **Cheaper model for mechanical work**: fixes to a decided design, merge preparation, test runs, classifying findings. Keep the strongest model for tickets, design and orchestration.
 - **Comments.** No comment unless it records why. No commented-out code.
 - **Never use git stash across worktrees.** To prove a test fails without its fix, copy the file aside or use `git diff > patch` and `git apply -R`.
-- **Push every lane's branch at each step.** The `.lbo` ledger merges cleanly across branches and machines, so commit it with the work.
+- **Push every lane's branch at each step.** The `.lbo` ledger merges cleanly across branches and machines, so commit it with the work. On a machine without GitHub write access (the IdeaFlow box), commit instead of pushing; the PC fetches the branch (section 5).
 
 ## 3. Tests: the script chooses, and nobody polls
 
@@ -46,9 +46,9 @@ LBO tests --tier N        # prints the commands for this diff
 LBO run --name NAME --scope focused|full --tier N [--cwd DIR] [--timeout MIN] -- COMMAND
 ```
 
-`LBO run` blocks until the command ends, writes the whole output to `.lbo/runs/`, prints the last lines and the result, and records the duration. Start it as a background task and wait for the notice. **Never write a sleep-and-grep loop on a log.**
+`LBO run` blocks until the command ends, writes the whole output to `.lbo/runs/`, prints the last lines and the result, and records the duration. Start it as a background task and wait for the notice. **Never write a sleep-and-grep loop on a log.** One argument after `--` is run as a shell line. Several arguments reach the program literally on Linux and macOS (`shlex.join`); on Windows they are joined with `list2cmdline` and run by `cmd.exe`, which still reads `|`, `&`, `<`, `>` and `^` in an unquoted argument, so quote those yourself there.
 
-**Big, small, big across a review.** One baseline full run at the start. During the rounds, each fix runs only its new test (with the expect-fail proof) plus the tests covering the edited files (`LBO tests --tier 0`); no full suites between rounds. One closing full run once the review is clean. Every run goes through `LBO run --timeout N`; that kills only the client, so also bound the container itself (a per-test timeout plus a container-level limit) and stop any container you start.
+**Big, small, big across a review.** One baseline full run at the start. During the rounds, each fix runs only its new test (with the expect-fail proof) plus the tests covering the edited files (`LBO tests --tier 0`); no full suites between rounds. One closing full run once the review is clean. Every run goes through `LBO run --timeout N`. On a timeout lbo stops the command and every process it started (the whole process tree on Windows, the whole process group on Linux and macOS), then removes any Docker container named after the run: it exports `LBO_RUN_ID`, so a script that starts a container should name it `$LBO_RUN_ID` (or `$LBO_RUN_ID-<suffix>`, or use it as the Compose project name, or label it `lbo.run=$LBO_RUN_ID`). Containers named any other way are not touched, so still bound the container itself (a per-test timeout plus a container-level limit) and stop any container you start.
 
 | Tier | When | What runs |
 | --- | --- | --- |
@@ -123,6 +123,7 @@ What each kind of finding becomes:
 - **Prepare the merge while lanes are still in review.** Build the integration branch from what production runs as soon as the first lanes are clean, re-chain migrations, and run tier 2 there.
 - **Ship in batches when one lane is the long pole.** Clean lanes do not wait for the slowest one.
 - **Tier 3 once per release candidate.** Merges to the production branch and deploys follow the project's own approval rules. This skill does not grant them.
+- **Lanes built on the IdeaFlow box** (a Linux agent machine with read-only GitHub deploy keys, so nothing there can push). The lane commits on the box. The PC fetches the lane branch from the box (`git fetch agentbox <branch>`, where `agentbox` is the PC's SSH remote for the box's checkout), merges, and pushes main; any pull request is opened from the PC too. The box never pushes and never opens a pull request.
 
 ## 6. Vendors
 
@@ -136,7 +137,9 @@ What each kind of finding becomes:
 | End-of-epic pass while Gemini has no credits | z.ai | Never in the middle rounds (too slow) |
 | Cheap single-reviewer round at level 1 | Codex | Still a different vendor from the coder |
 
-**Gemini only through the subscription, never the paid API** (Jason, 30 November 2026). The 22 November "never Gemini, too expensive" rule was about the paid API key and is replaced. `GEMINI_API_KEY` must not be set in any environment; the key file in `C:\Users\jason\Documents\GitHub\gemini-key\` stays on disk, unused, and its `gemini-review.sh` (which injects the key) is not used. The old `gemini` CLI's personal sign-in is retired by Google; Antigravity (`agy`) is the subscription path.
+**Gemini only through the subscription, never the paid API** (Jason, 30 November 2026). The 22 November "never Gemini, too expensive" rule was about the paid API key and is replaced. `GEMINI_API_KEY` must not be set in any environment; the key file in `C:\Users\jason\Documents\GitHub\gemini-key\` (Windows PC only) stays on disk, unused, and its `gemini-review.sh` (which injects the key) is not used. The old `gemini` CLI's personal sign-in is retired by Google; Antigravity (`agy`) is the subscription path.
+
+**Where the runners live.** The review runners and the z.ai script are in the private orca-agent-setup repository, under `tools/review-runners/` and `tools/zai-review/`. Below, `<setup>` is that checkout: `C:\Users\jason\Documents\GitHub\orca-agent-setup` on the Windows PC, `$HOME/code/orca-agent-setup` on a Linux agent machine. The runners are bash scripts: on Windows run them with Git Bash's `bash`, on Linux with the system `bash`.
 
 Use the reviewer commands recorded in the project's CLAUDE.md where they differ. Treat a quota error as "pause this lane, continue the others" and say which plan stalled.
 
@@ -145,7 +148,7 @@ Use the reviewer commands recorded in the project's CLAUDE.md where they differ.
 - **One part per call, all parts in parallel** as background jobs, from the repo or worktree directory. Each takes about 13 minutes:
   `timeout 3600 codex exec --skip-git-repo-check -s read-only -c model_reasoning_effort="high" -o <answer file> - < <prompt file>`
   Close stdin to the prompt file as shown; with an open stdin it waits forever.
-- **Runner:** `bash C:\Users\jason\Documents\GitHub\review-runners\codex-run.sh <repo> <prompt> <out>` extracts the JSON and says RERUN when it can't.
+- **Runner:** `bash <setup>/tools/review-runners/codex-run.sh <repo> <prompt> <out>` extracts the JSON and says RERUN when it can't.
 - **Rerun a part once** if its output is empty, is not JSON, or was blocked by Codex's cyber-risk filter.
 - **Not the Codex MCP server:** it has failed to connect in Claude Code sessions. Use the CLI.
 - **Log each part** with `LBO finding import <answer file> --round N --reviewer codex`.
@@ -153,17 +156,17 @@ Use the reviewer commands recorded in the project's CLAUDE.md where they differ.
 
 ### Calling Gemini (the end pass)
 
-- **Runner:** `bash C:\Users\jason\Documents\GitHub\review-runners\gemini-run.sh <repo> <prompt> <out> <base commit> [model]`. It removes `GEMINI_API_KEY` and `GOOGLE_API_KEY`, writes `git diff <base> HEAD` to a file, and runs:
+- **Runner:** `bash <setup>/tools/review-runners/gemini-run.sh <repo> <prompt> <out> <base commit> [model]`. It removes `GEMINI_API_KEY` and `GOOGLE_API_KEY`, writes `git diff <base> HEAD` to a file, and runs:
   `agy --model gemini-4-neon-high --mode plan --print-timeout 3600s --settings '{"permissions":{"allow":["read_file(*)"]}}' -p="Read the code review instructions in <prompt file> and follow them exactly ... You may only read files: do not run any commands ... The diff is in <diff file> ..."`
-  The binary is `C:\Users\jason\AppData\Local\agy\bin\agy.exe`, signed in as jasonmlong@gmail.com.
+  The runner takes the binary from `AGY_BIN`, defaulting to the Windows PC's `C:\Users\jason\AppData\Local\agy\bin\agy.exe`; on Linux set `AGY_BIN` to the installed `agy`. It is signed in as jasonmlong@gmail.com. If a Linux machine has no working `agy`, the end pass runs on the PC over the lane branch fetched from that machine.
 - **Read-only:** `--mode plan`. Asked to write a file it only drafts a plan, so tell it not to plan and to reply with the answer.
 - **Permissions:** headless agy auto-denies any tool that needs a prompt, and one denial ends the run with empty output. Grant only `read_file(*)`, tell it to run no commands, and give it the diff as a file.
-- **Pass the prompt as a file** with `-p="..."` (attached with `=`): a bare `-p` swallows the next flag, and long inline prompts exceed the Windows command-line limit.
+- **Pass the prompt as a file** with `-p="..."` (attached with `=`): a bare `-p` swallows the next flag, and a long inline prompt exceeds the command-line limit (about 32,000 characters on Windows; larger on Linux, but a file is still the rule on both).
 - **Speed and quota:** about 4 to 10 minutes per part, parts can run in parallel; about 10 calls per window, then exit 3 with `RESOURCE_EXHAUSTED (429) Individual quota reached`, reset about 4 hours later. Rerun any part that hit the limit after the reset.
 
 ### Calling z.ai (end pass only, while Gemini has no credits)
 
-- `node C:\Users\jason\Documents\GitHub\zai-key\zai-review.mjs <context.md> <diff file> <out.json>`: OpenAI-compatible endpoint `https://api.z.ai/api/coding/paas/v4/chat/completions`, key `Z_KEY` from `C:\Users\jason\Documents\GitHub\zai-key\.env.local` (never printed), model `glm-5.3`, `max_tokens` 64000, `stream: true` (long reviews time out without streaming).
+- `node <setup>/tools/zai-review/zai-review.mjs <context.md> <diff file> <out.json>`: OpenAI-compatible endpoint `https://api.z.ai/api/coding/paas/v4/chat/completions`, key `Z_KEY` from `<setup>/tools/zai-review/.env.local` (git-ignored, mode 600 on Linux, never printed), model `glm-5.3`, `max_tokens` 64000, `stream: true` (long reviews time out without streaming).
 - It cannot read files: the diff and the test files go in the prompt. One call at a time. Test it with a tiny request before assuming it has no credits.
 
 ## 7. Survive resets, and close out
@@ -172,10 +175,10 @@ Use the reviewer commands recorded in the project's CLAUDE.md where they differ.
 - **Do not re-litigate settled decisions or re-run checks whose results are recorded.**
 - **Wake-ups cost the conductor.** Prefer one agent working through a sequence and reporting once. Batch related lanes so their reports arrive together.
 - **Clear out finished worktrees.** Old lane folders have filled tens of gigabytes on one project. When a lane is merged, and again at the end of every build, run `LBO worktrees` (add `--sizes` to see the space). It lists each lane worktree as safe to remove (merged into the base branch, nothing uncommitted) or kept, with the reason. Run `LBO worktrees --remove` to remove the safe ones; it never touches a worktree with uncommitted files or unmerged commits. Tell the user what was removed and what was kept and why. Anything kept for more than a few days needs a decision from the user, not silence. Never delete a worktree folder by hand.
-- **Commit and push often:** each green fix, and at least hourly. Unfinished work goes up as a labelled `wip(...)` commit that passes the pre-commit hook. Push lane branches only; never push or merge to main, deploy, or SSH to production (Jason does that). Never use `git stash`.
+- **Commit and push often:** each green fix, and at least hourly. Unfinished work goes up as a labelled `wip(...)` commit that passes the pre-commit hook. Push lane branches only (on the IdeaFlow box, commit them: it cannot push, and the PC fetches them); never push or merge to main, deploy, or SSH to production (Jason does that). Never use `git stash`.
 - **One agent per worktree**, and an agent never spawns helpers in its own worktree. Briefs end with a report of about 150 words so the conductor's context stays small.
 - **Watchdog while lanes run:** an hourly check for stalls (no run, review or commit for 90 minutes), uncommitted work older than an hour, branches ahead of their remote, and stuck containers.
-- **At a pause or the end:** stop every agent with background work, check for leftover servers and test runs by port and process, push every branch, update the state file, and run `LBO report`. Give the user its numbers: rounds per lane, findings by class, findings recorded as wrong per reviewer, test hours, escapes.
+- **At a pause or the end:** stop every agent with background work, check for leftover servers and test runs by port and process, push every branch (commit it, on the IdeaFlow box), update the state file, and run `LBO report`. Give the user its numbers: rounds per lane, findings by class, findings recorded as wrong per reviewer, test hours, escapes.
 
 ## 8. Environment traps go in every brief
 
@@ -184,7 +187,8 @@ Each agent starts with none of your knowledge of the machine. Keep the project's
 - Do not edit files or run logic with inline interpreter commands (`node -e`, `python -c`). Use the editor tool or a script file.
 - Never pipe a heredoc or empty stdin to a bare interpreter.
 - After restoring a file from git, line endings may change. Check that an edit landed.
-- On Windows, killing a background task can leave its child server running. Stop servers by the port's process ID.
+- Killing a background task can leave its child server running: on Windows stop it by the port's process ID (`netstat -ano`), on Linux by `ss -ltnp` and `kill` of that PID or its process group. `LBO run --timeout` already does this for the runs it starts.
+- Paths: write `$HOME/...`, never `~/...`, in commands meant for both platforms (Windows PowerShell 5.1 does not expand `~` for native programs).
 - Keep worktrees out of temp folders the system may clean.
 
 ## What not to save on

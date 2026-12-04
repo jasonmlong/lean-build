@@ -1,18 +1,95 @@
 """Tests for scripts/lbo.py. Each test builds a throwaway git repository."""
+import importlib.util
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 LBO = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "lbo.py"
+WINDOWS = sys.platform == "win32"
+
+# Starts a chain of DEPTH more copies of itself, each writing its pid to PIDFILE and then
+# sleeping. Off Windows every copy ignores SIGTERM, as a stubborn test server might.
+TREE = """import os, signal, subprocess, sys, time
+depth, pidfile = int(sys.argv[1]), sys.argv[2]
+if os.name != "nt":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(pidfile, "a") as f:
+    f.write(f"{os.getpid()}\\n")
+if depth:
+    subprocess.Popen([sys.executable, __file__, str(depth - 1), pidfile])
+time.sleep(600)
+"""
+
+# Stands in for the docker CLI: keeps container names in STATE, logs every call.
+FAKE_DOCKER = """import json, os, pathlib, sys
+here = pathlib.Path(os.environ["FAKE_DOCKER_DIR"])
+state = here / "containers.json"
+names = json.loads(state.read_text()) if state.exists() else ["someone-elses"]
+args = sys.argv[1:]
+with open(here / "calls.log", "a") as f:
+    f.write(" ".join(args) + "\\n")
+if args[:1] == ["run"]:
+    names.append(args[args.index("--name") + 1])
+elif args[:2] == ["rm", "-f"]:
+    if os.environ.get("FAKE_DOCKER_RM_FAILS"):
+        print("Error response from daemon: cannot remove container", file=sys.stderr)
+        sys.exit(1)
+    names = [n for n in names if n not in args[2:]]
+elif args[:1] == ["ps"]:
+    if "--filter" not in args:
+        print("\\n".join(names))
+state.write_text(json.dumps(names))
+"""
+
+# Starts a container named after the lbo run, as a Docker test script should, then hangs.
+STARTS_CONTAINER = """import os, shutil, subprocess, time
+subprocess.run([shutil.which("docker"), "run", "-d", "--name", os.environ["LBO_RUN_ID"], "img"])
+time.sleep(600)
+"""
 
 
-def run(args, cwd, check=True):
+def load_lbo():
+    spec = importlib.util.spec_from_file_location("lbo", LBO)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def alive(pid):
+    if WINDOWS:
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True,
+                             text=True, errors="replace").stdout
+        return str(pid) in out.split()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return True
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def kill(pid):
+    if WINDOWS:
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
+def run(args, cwd, check=True, env=None):
     r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                       errors="replace")
+                       errors="replace", env=env)
     if check and r.returncode:
         raise AssertionError(f"{args} failed:\n{r.stdout}\n{r.stderr}")
     return r
@@ -162,6 +239,81 @@ class LboTest(unittest.TestCase):
         rows = [json.loads(x) for x in
                 (self.repo / ".lbo" / "runs.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual([r["ok"] for r in rows], [True, False, True, False])
+
+    def test_several_arguments_reach_the_program_literally(self):
+        lbo_mod = load_lbo()
+        args = ["prog", "a b", "it's", '"dq"']
+        expected = (subprocess.list2cmdline(args) if WINDOWS else " ".join(
+            ["prog", "'a b'", "'it'\"'\"'s'", "'\"dq\"'"]))
+        self.assertEqual(lbo_mod.command_line(args), expected)
+        self.assertEqual(lbo_mod.command_line(["echo $HOME | wc"]), "echo $HOME | wc")
+
+    @unittest.skipIf(WINDOWS, "cmd.exe has no literal quoting for | and ; (Windows keeps list2cmdline)")
+    def test_several_arguments_are_not_expanded_by_the_shell(self):
+        script = pathlib.Path(self.dir) / "argv.py"
+        out = pathlib.Path(self.dir) / "argv.json"
+        script.write_text("import json, sys\nopen(sys.argv[1], 'w').write(json.dumps(sys.argv[2:]))\n",
+                          encoding="utf-8")
+        odd = ["a b", "it's", '"dq"', "$HOME", "x;touch pwned", "p|q", "*", "`id`", "$(id)", "~"]
+        lbo(self.repo, "run", "--name", "argv", "--", sys.executable, str(script), str(out), *odd)
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8")), odd)
+        self.assertFalse((self.repo / "pwned").exists())
+
+    def test_timeout_stops_the_command_and_everything_it_started(self):
+        tree = pathlib.Path(self.dir) / "tree.py"
+        pids = pathlib.Path(self.dir) / "pids.txt"
+        tree.write_text(TREE, encoding="utf-8")
+        found = []
+        try:
+            r = lbo(self.repo, "run", "--name", "tree", "--timeout", "0.1", "--",
+                    sys.executable, str(tree), "2", str(pids), check=False)
+            self.assertIn("TIMED OUT", r.stdout)
+            found = [int(x) for x in pids.read_text().split()]
+            self.assertEqual(len(found), 3, "the child and grandchild never started")
+            time.sleep(1)
+            self.assertEqual([p for p in found if alive(p)], [])
+        finally:
+            for p in found:
+                kill(p)
+
+    def fake_docker_run(self, extra_env=None):
+        """Time out a command that starts a container through a stand-in docker CLI."""
+        fake = pathlib.Path(self.dir) / "fakebin"
+        fake.mkdir()
+        (fake / "fake_docker.py").write_text(FAKE_DOCKER, encoding="utf-8")
+        if WINDOWS:
+            (fake / "docker.cmd").write_text(f'@"{sys.executable}" "%~dp0fake_docker.py" %*\r\n',
+                                             encoding="utf-8")
+        else:
+            exe = fake / "docker"
+            exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}/fake_docker.py" "$@"\n',
+                           encoding="utf-8")
+            exe.chmod(0o755)
+        script = pathlib.Path(self.dir) / "starts_container.py"
+        script.write_text(STARTS_CONTAINER, encoding="utf-8")
+        env = dict(os.environ, FAKE_DOCKER_DIR=str(fake),
+                   PATH=str(fake) + os.pathsep + os.environ.get("PATH", ""), **(extra_env or {}))
+        r = run([sys.executable, str(LBO), "run", "--name", "Backend Docker", "--timeout", "0.1",
+                 "--", sys.executable, str(script)], self.repo, check=False, env=env)
+        self.assertIn("TIMED OUT", r.stdout)
+        return r, fake
+
+    def test_timeout_removes_containers_named_after_the_run(self):
+        r, fake = self.fake_docker_run()
+        self.assertIn("removed containers left by the run: lbo-backend-docker-", r.stdout)
+        calls = (fake / "calls.log").read_text(encoding="utf-8")
+        started = next(x for x in calls.splitlines() if x.startswith("run")).split()[-2]
+        self.assertTrue(started.startswith("lbo-backend-docker-"), started)
+        self.assertIn(f"rm -f {started}", calls)
+        self.assertEqual(json.loads((fake / "containers.json").read_text()), ["someone-elses"])
+        row = json.loads((self.repo / ".lbo" / "runs.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(row["run_id"], started)
+
+    def test_a_failed_container_removal_is_reported_not_claimed(self):
+        r, fake = self.fake_docker_run({"FAKE_DOCKER_RM_FAILS": "1"})
+        self.assertNotIn("removed containers", r.stdout)
+        self.assertIn("WARNING: container cleanup failed, still there: lbo-backend-docker-", r.stdout)
+        self.assertIn("cannot remove container", r.stdout)
 
     def test_findings_dispositions_and_report(self):
         f = self.repo / "round1.json"
