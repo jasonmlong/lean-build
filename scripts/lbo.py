@@ -343,8 +343,9 @@ KILL_GRACE = 5
 
 
 def command_line(cmd):
-    """One argument is a shell line, used as given. Several are quoted for the platform's shell,
-    so spaces, quotes, $, ;, | and * reach the program literally."""
+    """One argument is a shell line, used as given. Several are quoted for the platform's shell:
+    off Windows with shlex.join, so every character reaches the program literally; on Windows
+    with list2cmdline, which leaves cmd.exe's |, &, <, > and ^ live in an unquoted argument."""
     if len(cmd) == 1:
         return cmd[0]
     return subprocess.list2cmdline(cmd) if WINDOWS else shlex.join(cmd)
@@ -383,28 +384,46 @@ def kill_tree(p):
 
 def remove_containers(rid):
     """Remove Docker containers a timed-out run left behind: those named after the run
-    (exactly, or with a '-' or '_' suffix as Compose adds) or labelled lbo.run=<run id>."""
+    (exactly, or with a '-' or '_' suffix as Compose adds) or labelled lbo.run=<run id>.
+    Returns (removed, problems); a container counts as removed only once Docker no longer
+    lists it."""
     exe = shutil.which("docker")
     if not exe:
-        return []
+        return [], []
 
     def docker(*args):
         try:
             r = subprocess.run([exe, *args], capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return r.stdout if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError) as e:
+            return None, str(e)
+        if r.returncode:
+            return None, (r.stderr or r.stdout).strip()[:300] or f"exit {r.returncode}"
+        return r.stdout, ""
 
-    names = docker("ps", "-a", "--format", "{{.Names}}")
-    if names is None:
-        return []
-    found = {n for n in names.split() if n == rid or n.startswith((rid + "-", rid + "_"))}
-    labelled = docker("ps", "-a", "--filter", f"label=lbo.run={rid}", "--format", "{{.Names}}")
-    found.update((labelled or "").split())
-    if found:
-        docker("rm", "-f", *sorted(found))
-    return sorted(found)
+    def ours():
+        names, err = docker("ps", "-a", "--format", "{{.Names}}")
+        if names is None:
+            return None, err
+        found = {n for n in names.split() if n == rid or n.startswith((rid + "-", rid + "_"))}
+        labelled, err = docker("ps", "-a", "--filter", f"label=lbo.run={rid}",
+                               "--format", "{{.Names}}")
+        if labelled is None:
+            return None, err
+        return found | set(labelled.split()), ""
+
+    found, err = ours()
+    if found is None:
+        return [], [f"could not list containers: {err}"]
+    if not found:
+        return [], []
+    _, rm_err = docker("rm", "-f", *sorted(found))
+    left, err = ours()
+    if left is None:
+        return [], [f"could not confirm removal of {', '.join(sorted(found))}: {err}"]
+    problems = [f"still there: {', '.join(sorted(left & found))}" +
+                (f" ({rm_err})" if rm_err else "")] if left & found else []
+    return sorted(found - left), problems
 
 
 def cmd_run(a):
@@ -421,7 +440,7 @@ def cmd_run(a):
     env = dict(os.environ, LBO_RUN_ID=rid)
     t0 = time.time()
     code = None
-    removed = []
+    removed, problems = [], []
     with open(log, "w", encoding="utf-8", errors="replace") as fh:
         p = subprocess.Popen(line, shell=True, cwd=cwd, env=env, stdout=fh,
                              stderr=subprocess.STDOUT, start_new_session=not WINDOWS)
@@ -433,7 +452,7 @@ def cmd_run(a):
                 p.wait(timeout=KILL_GRACE + 30)
             except subprocess.TimeoutExpired:
                 p.kill()
-            removed = remove_containers(rid)
+            removed, problems = remove_containers(rid)
             code = 124
     secs = round(time.time() - t0, 1)
     # --expect-fail is for proving a test fails without its fix: failing is the good outcome.
@@ -446,6 +465,8 @@ def cmd_run(a):
     print("\n".join(tail))
     if removed:
         print(f"[lbo] removed containers left by the run: {', '.join(removed)}")
+    for problem in problems:
+        print(f"[lbo] WARNING: container cleanup failed, {problem}. Remove them by hand.")
     if code == 124:
         state = "TIMED OUT"
     elif a.expect_fail:

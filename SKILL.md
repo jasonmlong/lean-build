@@ -35,7 +35,7 @@ For any ticket that writes data, the **State and concurrency** block of the temp
 - **Cheaper model for mechanical work**: fixes to a decided design, merge preparation, test runs, classifying findings. Keep the strongest model for tickets, design and orchestration.
 - **Comments.** No comment unless it records why. No commented-out code.
 - **Never use git stash across worktrees.** To prove a test fails without its fix, copy the file aside or use `git diff > patch` and `git apply -R`.
-- **Push every lane's branch at each step.** The `.lbo` ledger merges cleanly across branches and machines, so commit it with the work.
+- **Push every lane's branch at each step.** The `.lbo` ledger merges cleanly across branches and machines, so commit it with the work. On a machine without GitHub write access (the IdeaFlow box), commit instead of pushing; the PC fetches the branch (section 5).
 
 ## 3. Tests: the script chooses, and nobody polls
 
@@ -46,7 +46,7 @@ LBO tests --tier N        # prints the commands for this diff
 LBO run --name NAME --scope focused|full --tier N [--cwd DIR] [--timeout MIN] -- COMMAND
 ```
 
-`LBO run` blocks until the command ends, writes the whole output to `.lbo/runs/`, prints the last lines and the result, and records the duration. Start it as a background task and wait for the notice. **Never write a sleep-and-grep loop on a log.** Several arguments after `--` reach the program literally on both platforms; one argument is run as a shell line.
+`LBO run` blocks until the command ends, writes the whole output to `.lbo/runs/`, prints the last lines and the result, and records the duration. Start it as a background task and wait for the notice. **Never write a sleep-and-grep loop on a log.** One argument after `--` is run as a shell line. Several arguments reach the program literally on Linux and macOS (`shlex.join`); on Windows they are joined with `list2cmdline` and run by `cmd.exe`, which still reads `|`, `&`, `<`, `>` and `^` in an unquoted argument, so quote those yourself there.
 
 **Big, small, big across a review.** One baseline full run at the start. During the rounds, each fix runs only its new test (with the expect-fail proof) plus the tests covering the edited files (`LBO tests --tier 0`); no full suites between rounds. One closing full run once the review is clean. Every run goes through `LBO run --timeout N`. On a timeout lbo stops the command and every process it started (the whole process tree on Windows, the whole process group on Linux and macOS), then removes any Docker container named after the run: it exports `LBO_RUN_ID`, so a script that starts a container should name it `$LBO_RUN_ID` (or `$LBO_RUN_ID-<suffix>`, or use it as the Compose project name, or label it `lbo.run=$LBO_RUN_ID`). Containers named any other way are not touched, so still bound the container itself (a per-test timeout plus a container-level limit) and stop any container you start.
 
@@ -175,10 +175,10 @@ Use the reviewer commands recorded in the project's CLAUDE.md where they differ.
 - **Do not re-litigate settled decisions or re-run checks whose results are recorded.**
 - **Wake-ups cost the conductor.** Prefer one agent working through a sequence and reporting once. Batch related lanes so their reports arrive together.
 - **Clear out finished worktrees.** Old lane folders have filled tens of gigabytes on one project. When a lane is merged, and again at the end of every build, run `LBO worktrees` (add `--sizes` to see the space). It lists each lane worktree as safe to remove (merged into the base branch, nothing uncommitted) or kept, with the reason. Run `LBO worktrees --remove` to remove the safe ones; it never touches a worktree with uncommitted files or unmerged commits. Tell the user what was removed and what was kept and why. Anything kept for more than a few days needs a decision from the user, not silence. Never delete a worktree folder by hand.
-- **Commit and push often:** each green fix, and at least hourly. Unfinished work goes up as a labelled `wip(...)` commit that passes the pre-commit hook. Push lane branches only; never push or merge to main, deploy, or SSH to production (Jason does that). Never use `git stash`.
+- **Commit and push often:** each green fix, and at least hourly. Unfinished work goes up as a labelled `wip(...)` commit that passes the pre-commit hook. Push lane branches only (on the IdeaFlow box, commit them: it cannot push, and the PC fetches them); never push or merge to main, deploy, or SSH to production (Jason does that). Never use `git stash`.
 - **One agent per worktree**, and an agent never spawns helpers in its own worktree. Briefs end with a report of about 150 words so the conductor's context stays small.
 - **Watchdog while lanes run:** an hourly check for stalls (no run, review or commit for 90 minutes), uncommitted work older than an hour, branches ahead of their remote, and stuck containers.
-- **At a pause or the end:** stop every agent with background work, check for leftover servers and test runs by port and process, push every branch, update the state file, and run `LBO report`. Give the user its numbers: rounds per lane, findings by class, findings recorded as wrong per reviewer, test hours, escapes.
+- **At a pause or the end:** stop every agent with background work, check for leftover servers and test runs by port and process, push every branch (commit it, on the IdeaFlow box), update the state file, and run `LBO report`. Give the user its numbers: rounds per lane, findings by class, findings recorded as wrong per reviewer, test hours, escapes.
 
 ## 8. Environment traps go in every brief
 

@@ -37,6 +37,9 @@ with open(here / "calls.log", "a") as f:
 if args[:1] == ["run"]:
     names.append(args[args.index("--name") + 1])
 elif args[:2] == ["rm", "-f"]:
+    if os.environ.get("FAKE_DOCKER_RM_FAILS"):
+        print("Error response from daemon: cannot remove container", file=sys.stderr)
+        sys.exit(1)
     names = [n for n in names if n not in args[2:]]
 elif args[:1] == ["ps"]:
     if "--filter" not in args:
@@ -273,7 +276,8 @@ class LboTest(unittest.TestCase):
             for p in found:
                 kill(p)
 
-    def test_timeout_removes_containers_named_after_the_run(self):
+    def fake_docker_run(self, extra_env=None):
+        """Time out a command that starts a container through a stand-in docker CLI."""
         fake = pathlib.Path(self.dir) / "fakebin"
         fake.mkdir()
         (fake / "fake_docker.py").write_text(FAKE_DOCKER, encoding="utf-8")
@@ -288,10 +292,15 @@ class LboTest(unittest.TestCase):
         script = pathlib.Path(self.dir) / "starts_container.py"
         script.write_text(STARTS_CONTAINER, encoding="utf-8")
         env = dict(os.environ, FAKE_DOCKER_DIR=str(fake),
-                   PATH=str(fake) + os.pathsep + os.environ.get("PATH", ""))
+                   PATH=str(fake) + os.pathsep + os.environ.get("PATH", ""), **(extra_env or {}))
         r = run([sys.executable, str(LBO), "run", "--name", "Backend Docker", "--timeout", "0.1",
                  "--", sys.executable, str(script)], self.repo, check=False, env=env)
         self.assertIn("TIMED OUT", r.stdout)
+        return r, fake
+
+    def test_timeout_removes_containers_named_after_the_run(self):
+        r, fake = self.fake_docker_run()
+        self.assertIn("removed containers left by the run: lbo-backend-docker-", r.stdout)
         calls = (fake / "calls.log").read_text(encoding="utf-8")
         started = next(x for x in calls.splitlines() if x.startswith("run")).split()[-2]
         self.assertTrue(started.startswith("lbo-backend-docker-"), started)
@@ -299,6 +308,12 @@ class LboTest(unittest.TestCase):
         self.assertEqual(json.loads((fake / "containers.json").read_text()), ["someone-elses"])
         row = json.loads((self.repo / ".lbo" / "runs.jsonl").read_text(encoding="utf-8"))
         self.assertEqual(row["run_id"], started)
+
+    def test_a_failed_container_removal_is_reported_not_claimed(self):
+        r, fake = self.fake_docker_run({"FAKE_DOCKER_RM_FAILS": "1"})
+        self.assertNotIn("removed containers", r.stdout)
+        self.assertIn("WARNING: container cleanup failed, still there: lbo-backend-docker-", r.stdout)
+        self.assertIn("cannot remove container", r.stdout)
 
     def test_findings_dispositions_and_report(self):
         f = self.repo / "round1.json"
