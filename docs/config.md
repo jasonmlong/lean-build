@@ -6,6 +6,7 @@
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `kind` | | `website` for a public-facing website with no dashboard, sign-in or app side: `LBO level` returns level 0 (no review rounds, no end pass) whatever the labels or diff, and notes any sensitive path touched. Remove it once the site gains an app side. Any other value, or none, means the full process |
 | `base_branch` | `main` | The branch a lane is compared against. `--base` overrides it per call |
 | `default_level` | `2` | Review level when no label is recognised |
 | `level_labels` | | Map of ticket label to starting review level (0 to 3) |

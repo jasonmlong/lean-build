@@ -192,6 +192,16 @@ def cmd_init(a):
 def cmd_level(a):
     cfg = load_cfg()
     files, mb = changed(a.base or cfg.get("base_branch", "main"))
+    sens = [f for f in files if hit(f, cfg.get("sensitive_paths", []))]
+    more = f" and {len(sens) - 8} more" if len(sens) > 8 else ""
+    touched = "sensitive paths touched: " + ", ".join(sens[:8]) + more
+    if cfg.get("kind") == "website":
+        reasons = ["project kind is website: no review rounds and no end pass unless the owner asks"]
+        if sens:
+            reasons.append(touched + ". If the site now has a dashboard, sign-in or app side, "
+                           'it is an app: remove "kind" from .lbo/config.json')
+        print_level(0, files, diff_size(mb), reasons)
+        return
     labels = [x.strip().lower() for x in (a.labels or "").split(",") if x.strip()]
     table = {k.lower(): v for k, v in cfg.get("level_labels", {}).items()}
     known = [table[x] for x in labels if x in table]
@@ -220,11 +230,13 @@ def cmd_level(a):
     if a.refuted and level < 3:
         level += 1
         reasons.append("an assumption was refuted after coding began, raised one level")
-    sens = [f for f in files if hit(f, cfg.get("sensitive_paths", []))]
     if sens:
         level = 3
-        reasons.append("sensitive paths touched: " + ", ".join(sens[:8]) +
-                       (f" and {len(sens) - 8} more" if len(sens) > 8 else ""))
+        reasons.append(touched)
+    print_level(level, files, size, reasons)
+
+
+def print_level(level, files, size, reasons):
     print(json.dumps({"lane": branch(), "level": level, "review": REVIEW[level],
                       "files_changed": len(files), "diff_lines": size, "reasons": reasons},
                      indent=2))

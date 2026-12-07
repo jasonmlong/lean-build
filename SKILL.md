@@ -1,7 +1,7 @@
 ---
 name: lean-build
 description: How to take a multi-ticket software build from a ticket or an epic to a deploy with fewer review rounds and less test time. Uses a helper script (lbo) that picks the review level, picks the tests, runs them without polling, logs review findings and clears finished worktrees. Use when orchestrating tickets, lanes, subagents, adversarial reviews, tests or merges, or when the project has a .lbo folder.
-version: 2026-11-19
+version: 2026-12-07
 ---
 # Lean build orchestration
 
@@ -12,6 +12,8 @@ You are the conductor of a build that spans several tickets. This process is bui
 - **Tests take 20 to 24% of agent time.** Most of it is focused runs, polling logs, and queueing behind shared resources, not the full suite.
 
 `LBO` below means `python <this skill's folder>/scripts/lbo.py`, run from inside the project checkout or worktree. Prompts and the ticket template are in `templates/prompts.md`. If the project has no `.lbo/config.json`, run `LBO init`, fill the config with the user, and commit `.lbo/`.
+
+**Websites are the exception.** A public-facing website with no dashboard, sign-in or app side is kept simple: make it work and check it in the browser. It gets no Codex review rounds and no end pass unless the owner asks for them. Apps are built for the long run: maintainable, secure, well built and ready for future developers, with the full process. A website that gains a dashboard, sign-in or app side counts as an app. Declare a website with `"kind": "website"` in `.lbo/config.json`: `LBO level` then returns level 0 (gates only) for every lane, whatever its labels, size or paths. This overrides every review requirement below, the end-of-epic review included; when the owner does ask for a review, run it as section 4 describes. If the diff touches a sensitive path, `LBO level` says so: check that the site has not become an app, and if it has, remove the key.
 
 ## 1. Intake: get the ticket right before any code
 

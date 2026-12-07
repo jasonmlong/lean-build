@@ -12,6 +12,8 @@ It is a process (`SKILL.md`) plus a tool (`scripts/lbo.py`) that takes the judgm
 
 The script is plain Python with no dependencies. It works on Windows, macOS and Linux.
 
+**Websites are the exception.** A public-facing website with no dashboard, sign-in or app side is kept simple: make it work and check it in the browser. It gets no Codex review rounds and no end pass unless the owner asks for them. Apps are built for the long run: maintainable, secure, well built and ready for future developers, with the full process. A website that gains a dashboard, sign-in or app side counts as an app. Declare a website with `"kind": "website"` in `.lbo/config.json`.
+
 ## Why it exists
 
 The process was shaped by measuring about three weeks of AI-driven work on each of two production codebases. The short version (details in [docs/baseline.md](docs/baseline.md)):
@@ -79,7 +81,7 @@ Run from anywhere inside a project checkout or worktree. `LBO` is `python <skill
 | 2 | Standard backend work, three or more modules | One reviewer, iterated to a clean verdict |
 | 3 | Auth, tenant isolation, money, concurrency, migrations | Two reviewers, iterated until both are clean, then a fresh full pass |
 
-The level starts from the ticket's labels. The diff can only raise it: sensitive paths force level 3, and a large diff or a refuted assumption adds one.
+The level starts from the ticket's labels. The diff can only raise it: sensitive paths force level 3, and a large diff or a refuted assumption adds one. A project declared as a website (`"kind": "website"`) is always level 0.
 
 ### Test tiers
 

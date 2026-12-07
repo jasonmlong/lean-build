@@ -189,6 +189,18 @@ class LboTest(unittest.TestCase):
         self.assertEqual(self.level("--labels", "chore")["level"], 1)
         self.assertEqual(self.level("--labels", "chore", "--refuted")["level"], 2)
 
+    def test_a_website_project_gets_no_review_whatever_the_diff(self):
+        write(self.repo, ".lbo/config.json", json.dumps(dict(CONFIG, kind="website")))
+        write(self.repo, "web/src/(app)/card.ts", "\n".join(str(i) for i in range(80)) + "\n")
+        out = self.level("--labels", "security", "--refuted")
+        self.assertEqual((out["level"], out["review"]), (0, "Gates only. No reviewer."))
+        self.assertFalse(any("sensitive" in r for r in out["reasons"]))
+        write(self.repo, "backend/app/auth/session.py", "y\n")
+        out = self.level()
+        self.assertEqual(out["level"], 0)
+        self.assertTrue(any("backend/app/auth/session.py" in r and "it is an app" in r
+                            for r in out["reasons"]))
+
     def test_focused_selection_matches_by_name_and_quotes_odd_paths(self):
         write(self.repo, "backend/app/services/billing_calc.py", "y\n")
         write(self.repo, "web/src/(app)/card.ts", "y\n")

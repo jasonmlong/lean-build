@@ -84,6 +84,14 @@ specific rule, the project file wins.
   opens any pull request.
 - Single small fixes and questions do not need the process.
 
+**Websites are the exception.** A public-facing website with no dashboard,
+sign-in or app side is kept simple: make it work and check it in the browser.
+It gets no Codex review rounds and no end pass unless I ask for them. Apps are
+built for the long run: maintainable, secure, well built and ready for future
+developers, with the full process. A website that gains a dashboard, sign-in or
+app side counts as an app. Declare a website with `"kind": "website"` in its
+`.lbo/config.json`.
+
 # Progress updates end with a status line
 
 When you are doing coding work on a ticket or an epic, end every progress
