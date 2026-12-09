@@ -60,10 +60,13 @@ specific rule, the project file wins.
   read. A bare "run all tests" command once ran specs against a live site.
 - After each epic, run an iterative adversarial review that checks for general
   issues, security, code quality and maintainability, and make sure a senior
-  developer would be impressed with the code. Do not proceed unless a senior
-  developer would be impressed: no critical, high or medium findings and the
-  verdict "impressed", then fix that round's lows. Never turn an open finding
-  into a follow-up ticket. Who reviews (details in the lean-build skill):
+  developer would be impressed with the code. A change may merge when no
+  critical or high finding is open and no finding is a live exposure (something
+  a real user could hit on production today). Medium and low findings that
+  aren't live exposures may become follow-up tickets instead of blocking: one
+  ticket per finding or per closely related group, story-pointed on my scale,
+  linked to the epic, and in the backlog. Fixing one in the same round is still
+  fine when it's quick. Who reviews (details in the lean-build skill):
   - Codex reviews every middle round, split into about 8 parts run in parallel.
   - One end pass over every part by a second vendor: Gemini 4 Neon through my
     Antigravity subscription (never the paid API key; GEMINI_API_KEY must not

@@ -37,8 +37,8 @@ GENERIC_STEMS = {"index", "utils", "util", "types", "main", "app", "base", "comm
 REVIEW = {
     0: "Gates only. No reviewer.",
     1: "One reviewer from a different vendor than the coder: one round plus one confirming round.",
-    2: "One reviewer, iterated until a round has no critical, high or medium finding "
-       "and the senior-developer verdict is 'impressed'.",
+    2: "One reviewer, iterated until no critical or high finding is open and none is a live exposure; "
+       "medium and low findings may become follow-up tickets (story-pointed, linked to the epic, in the backlog).",
     3: "Codex in parts, iterated until clean, then one end pass by a second vendor (Gemini; z.ai while Gemini has no credits).",
 }
 

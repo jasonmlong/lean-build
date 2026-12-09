@@ -95,8 +95,9 @@ diff and the test files under the last line instead of giving the git command.
 ```
 Review this part of an epic as a senior developer who has to maintain it. This is round N,
 part PART NAME. Check for general issues, security, code quality and maintainability, and say
-whether a senior developer would be impressed with this code. It does not proceed unless they
-would.
+whether a senior developer would be impressed with this code. Critical and high findings, and
+anything a real user could hit on production today (a live exposure), block the merge; mark a
+live exposure in its detail. Medium and low findings are ticketed, so rate severity carefully.
 WHAT THE EPIC DOES, IN TWO SENTENCES.
 Files in this part: FILE LIST. Read `git diff BASE HEAD -- FILES` and the files themselves.
 Earlier rounds' findings, all fixed, each with its invariant and proving test: LIST.
