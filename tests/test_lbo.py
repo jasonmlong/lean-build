@@ -260,28 +260,39 @@ class LboTest(unittest.TestCase):
         return [json.loads(x) for x in
                 (self.repo / ".lbo" / "runs.jsonl").read_text(encoding="utf-8").splitlines()]
 
-    def test_third_full_run_needs_a_reason(self):
-        self.full("start")
-        self.full("close")
-        refused = self.full("third", check=False)
+    def test_second_full_run_in_a_day_needs_a_reason(self):
+        self.full("release")
+        refused = self.full("again", check=False)
         self.assertEqual(refused.returncode, 1)
-        self.assertIn("lane lane has had 2 full runs", refused.stderr)
+        self.assertIn("full run has already been made today", refused.stderr)
         self.assertIn("--reason", refused.stderr)
-        self.assertEqual(len(self.runs()), 2)
-        self.full("third", "--reason", "closing run hit a docker timeout")
-        self.assertEqual(self.runs()[-1]["reason"], "closing run hit a docker timeout")
-        self.assertIn("3  lane  [closing run hit a docker timeout]", lbo(self.repo, "report").stdout)
+        self.assertEqual(len(self.runs()), 1)
+        self.full("again", "--reason", "release run hit a docker timeout")
+        self.assertEqual(self.runs()[-1]["reason"], "release run hit a docker timeout")
+        self.assertIn("2  lane  [release run hit a docker timeout]", lbo(self.repo, "report").stdout)
 
-    def test_the_full_run_limit_is_per_lane_and_only_for_full_scope(self):
+    def test_the_full_run_limit_is_per_project_and_only_for_full_scope(self):
         self.full("a")
-        self.full("b")
-        self.assertEqual(self.full("x", check=False).returncode, 1)
         run(["git", "checkout", "-q", "-b", "other-lane"], self.repo)
-        self.full("c")
+        self.assertEqual(self.full("b", check=False).returncode, 1)
         run(["git", "checkout", "-q", "lane"], self.repo)
         lbo(self.repo, "run", "--name", "f", "--scope", "focused", "--", f'"{sys.executable}" -c "print(1)"')
         lbo(self.repo, "run", "--name", "p", "--expect-fail", "--scope", "full", "--",
             f'"{sys.executable}" -c "raise SystemExit(1)"')
+
+    def test_round_caps_follow_the_level(self):
+        write(self.repo, "f.json", "[]")
+        f = str(self.repo / "f.json")
+        lbo(self.repo, "finding", "import", f, "--round", "1", "--reviewer", "codex", "--level", "2")
+        over = lbo(self.repo, "finding", "import", f, "--round", "2", "--reviewer", "codex",
+                   "--level", "2", check=False)
+        self.assertEqual(over.returncode, 1)
+        self.assertIn("over the cap of 1", over.stderr)
+        lbo(self.repo, "finding", "import", f, "--round", "2", "--reviewer", "gemini", "--level", "3")
+        self.assertEqual(lbo(self.repo, "finding", "import", f, "--round", "3", "--reviewer", "codex",
+                             check=False).returncode, 1)
+        lbo(self.repo, "finding", "import", f, "--round", "3", "--reviewer", "codex",
+            "--over-cap", "Jason")
 
     def test_several_arguments_reach_the_program_literally(self):
         lbo_mod = load_lbo()

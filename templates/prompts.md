@@ -87,9 +87,9 @@ Anything longer goes in a file; give the path. Message the conductor when done.
 
 ## 5. Adversarial review round (one prompt per part)
 
-Split the epic into about 8 parts of 8 to 14 files each, by area, and write one of these per
-part. Codex runs every middle round; the end pass (Gemini, or z.ai while Gemini has no
-credits) uses the same prompt once at the end. z.ai cannot read files, so for z.ai paste the
+For a big diff (the merged epic, a level 3 change) split into about 8 parts of 8 to 14 files each, by area, and write one of these per
+part; a small ticket is one part. Codex runs the first round; the end pass (Gemini, or z.ai while Gemini has no
+credits) uses the same prompt once, as the second and last round of a security, money or migration change. z.ai cannot read files, so for z.ai paste the
 diff and the test files under the last line instead of giving the git command.
 
 ```
@@ -129,7 +129,7 @@ DIFF AND THE TEST FILES IT TOUCHES:
 Save each part's reply as `.lbo/reviews/<lane>-code-r<N>-<reviewer>-<part>.json`, then:
 `python LBO finding import FILE --round N --reviewer NAME`.
 
-## 6. Design question (the same kind of bug comes back a second round, or round four, or rounds circle)
+## 6. Design question (the same kind of bug comes back in a second round)
 
 Ask the reviewer that raised the findings.
 
@@ -144,7 +144,7 @@ where, and the invariants that must hold. Then list the tests that would prove i
 Hand the answer to the fix agent with "build exactly this". Add its invariants to
 `.lbo/invariants.md`.
 
-## 7. Fresh full pass (after a lane has taken more than about five rounds)
+## 7. Fresh full pass (only when Jason asks for one)
 
 Use prompt 5 on the lane's whole diff from its base, in a new reviewer session, with no
 earlier findings or verdicts. Give it the lane's purpose and the areas you trust least.

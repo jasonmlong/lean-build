@@ -1,7 +1,7 @@
 ---
 name: lean-build
 description: How to take a multi-ticket software build from a ticket or an epic to a deploy with fewer review rounds and less test time. Uses a helper script (lbo) that picks the review level, picks the tests, runs them without polling, logs review findings and clears finished worktrees. Use when orchestrating tickets, lanes, subagents, adversarial reviews, tests or merges, or when the project has a .lbo folder.
-version: 2026-12-07
+version: 2026-12-09
 ---
 # Lean build orchestration
 
@@ -15,6 +15,20 @@ You are the conductor of a build that spans several tickets. This process is bui
 
 **Websites are the exception.** A public-facing website with no dashboard, sign-in or app side is kept simple: make it work and check it in the browser. It gets no Codex review rounds and no end pass unless the owner asks for them. Apps are built for the long run: maintainable, secure, well built and ready for future developers, with the full process. A website that gains a dashboard, sign-in or app side counts as an app. Declare a website with `"kind": "website"` in `.lbo/config.json`: `LBO level` then returns level 0 (gates only) for every lane, whatever its labels, size or paths. This overrides every review requirement below, the end-of-epic review included; when the owner does ask for a review, run it as section 4 describes. If the diff touches a sensitive path, `LBO level` says so: check that the site has not become an app, and if it has, remove the key.
 
+## 0. Guardrails: no plan balloons (Jason, 9 December 2026)
+
+IdeaFlow's business scoping grew from a few real leaks into 103 tickets, about 53,500 lines and 10 to 12 weeks, with lanes running 20 to 30 review rounds, to protect one outside user. These rules stop that, on every app project. They override anything later in this skill that allows more.
+
+1. **Budget per epic.** Every epic gets a budget when Jason approves it: points and calendar days. The default is at most 2 weeks and about 40 points. The plan shows the first release to users within 2 days of starting, then a release at least every 2 to 3 days. Record it in the epic's description: `Budget: N points, M days, approved <date>`, so watchers can read it from Jira.
+2. **Growth tripwire.** If a plan or a build grows more than 25% past its budget (points, tickets or days), work on it stops and it goes to Jason through Bot Orchestrator with three options: cut it back to budget, ship what is done and split off the rest, or raise the budget. No planner, reviewer or agent grows scope on their own.
+3. **Findings never grow the ticket.** Anything a review finds outside the ticket's own change becomes a follow-up ticket in the backlog. An inventory or audit ("every place that reads X") produces a backlog, not a plan. Turning one into a plan needs Jason's go, with a size.
+4. **Size the fix to the real risk.** Before security work is planned, the plan states who is exposed today (how many real users or businesses, from a read-only count) and what it would take to trigger it. A small exposure gets a small fix.
+5. **Small tickets, capped reviews** (section 4 has the table). No ticket over 3 points (about 450 lines): split bigger work before it starts.
+6. **Tests.** Lanes run only the tests for what they touched. Each project runs one full suite per release, at most once a day, on its own machine, before the release goes out (no paid CI).
+7. **Releases.** Each active project ships as a stream of small releases, one a day or every other day, with one approval from Jason per release. Unfinished work ships hidden behind a per-business or per-feature switch where the project has one.
+
+Websites keep their own rule above.
+
 ## 1. Intake: get the ticket right before any code
 
 Work arrives two ways: a lightweight inbox of small items (a kanban or bug-capture tool) and a tracker for larger work (Jira or similar). Both end at the same place: acceptance criteria and checked assumptions.
@@ -23,7 +37,7 @@ Work arrives two ways: a lightweight inbox of small items (a kanban or bug-captu
 - **Tracker epic** (anything complicated). Write tickets from the template (prompt 1). Then, in order:
   1. **Epic review** by a different model from the writer (prompt 2). Recommendations go to the user.
   2. **Assumption and data check**, read-only (prompt 3), against the repository and a snapshot of the schema with sample rows. Refuted goes back to the writer with the evidence. Unknown goes to the user. Never let a model guess here.
-  3. The user approves the batch.
+  3. The user approves the batch, with its budget (section 0). A ticket over 3 points is split first.
 
 For any ticket that writes data, the **State and concurrency** block of the template is required. It is where most later findings come from: name the one writer of each field, answer "what if two requests do this at once", state the tenant scoping, and list what must stay true. Put those invariants in `.lbo/invariants.md` with the test that proves each.
 
@@ -50,14 +64,14 @@ LBO run --name NAME --scope focused|full --tier N [--cwd DIR] [--timeout MIN] --
 
 `LBO run` blocks until the command ends, writes the whole output to `.lbo/runs/`, prints the last lines and the result, and records the duration. Start it as a background task and wait for the notice. **Never write a sleep-and-grep loop on a log.** One argument after `--` is run as a shell line. Several arguments reach the program literally on Linux and macOS (`shlex.join`); on Windows they are joined with `list2cmdline` and run by `cmd.exe`, which still reads `|`, `&`, `<`, `>` and `^` in an unquoted argument, so quote those yourself there.
 
-**Big, small, big across a review.** One baseline full run at the start. During the rounds, each fix runs only its new test (with the expect-fail proof) plus the tests covering the edited files (`LBO tests --tier 0`); no full suites between rounds. One closing full run once the review is clean. That is two full runs per lane; a third needs a stated reason (for example, the closing run failed for an environmental reason and is being repeated), passed to `LBO run --scope full` as `--reason "<text>"` (lbo refuses a third full run on a lane without it, and `LBO report` lists the reasons). Every run goes through `LBO run --timeout N`. On a timeout lbo stops the command and every process it started (the whole process tree on Windows, the whole process group on Linux and macOS), then removes any Docker container named after the run: it exports `LBO_RUN_ID`, so a script that starts a container should name it `$LBO_RUN_ID` (or `$LBO_RUN_ID-<suffix>`, or use it as the Compose project name, or label it `lbo.run=$LBO_RUN_ID`). Containers named any other way are not touched, so still bound the container itself (a per-test timeout plus a container-level limit) and stop any container you start.
+**Focused in the lane, one full run per release.** A lane runs only the tests for what it touched: each fix runs its new test (with the expect-fail proof) plus the tests covering the edited files (`LBO tests --tier 0`). No full suite in a lane. The project runs one full suite per release, at most once a day, on its own machine, before the release goes out; `LBO run --scope full` refuses a second full run in a day unless given `--reason "<text>"`, which `LBO report` lists. Every run goes through `LBO run --timeout N`. On a timeout lbo stops the command and every process it started (the whole process tree on Windows, the whole process group on Linux and macOS), then removes any Docker container named after the run: it exports `LBO_RUN_ID`, so a script that starts a container should name it `$LBO_RUN_ID` (or `$LBO_RUN_ID-<suffix>`, or use it as the Compose project name, or label it `lbo.run=$LBO_RUN_ID`). Containers named any other way are not touched, so still bound the container itself (a per-test timeout plus a container-level limit) and stop any container you start.
 
 | Tier | When | What runs |
 | --- | --- | --- |
 | 0 | Inside a coding agent's loop | Lint on changed files, the tests it touched, tests matched to changed files |
 | 1 | The lane is ready for review | Tier 0 on the whole lane diff, plus the suite's related-tests command if configured |
 | 2 | Lanes merged onto the integration branch | The same against production's branch, plus the always-run list |
-| 3 | Release candidate | Every suite in full, the page walk and the project's quality gate. Once, in the integration lane |
+| 3 | Release | Every suite in full, the page walk and the project's quality gate. Once per release, at most once a day, in the integration lane |
 
 - **A full command is dangerous until it has been read.** On one project a bare end-to-end "run everything" command ran 21 specs that were hard-coded to the production site, signed in there and acted on it for two hours. Before the first full run of any suite on a project: search its test files for production hostnames, list those hosts in `prod_hosts` in the config (the script then refuses to select such files and warns about the full command), and make the full command name the folders it may run. Never run a bare "all tests" command for a browser or API suite you have not checked.
 - **Proof runs use `--expect-fail`.** When proving a test fails without its fix, run it with `LBO run --expect-fail ...`. It reports "failed as expected", or flags a vacuous test if the run passes, and the report counts proofs apart from real failures.
@@ -72,33 +86,35 @@ LBO run --name NAME --scope focused|full --tier N [--cwd DIR] [--timeout MIN] --
 LBO level --labels LABELS [--refuted]
 ```
 
-| Level | Applies to | Review |
+| Level | Applies to | Review (cap) |
 | --- | --- | --- |
-| 0 | Copy, layout, config, small inbox items | Gates only |
-| 1 | Isolated UI, bounded single-module changes | One reviewer, one round plus one confirming round |
-| 2 | Standard backend, three or more modules | One reviewer, iterated to a clean verdict |
-| 3 | Auth, tenant isolation, money, concurrency, migrations, data deletion | Codex in parts until clean, then the end pass by a second vendor (section 6) |
+| 0 | Wording, screen-only changes, copy, layout, config, small inbox items | Tests and a browser check. No AI review |
+| 1 | Isolated UI, bounded single-module changes | One round, by Codex |
+| 2 | Ordinary backend changes, three or more modules | One round, by Codex |
+| 3 | Security, money, migrations (auth, tenant isolation, concurrency, data deletion) | At most two rounds: Codex, then the second-vendor end pass (section 6) |
 
-The diff can only raise the level: sensitive paths force level 3, a large diff or a refuted assumption adds one. Every epic with two or more lanes also gets a review of the merge itself.
+`LBO level` prints `max_rounds`; `LBO finding import --level N` refuses a round past that cap unless `--over-cap "<who approved>"` is given. After the cap, an open critical or high finding, or a live exposure, goes to Jason (through Bot Orchestrator, or directly); medium and low findings become follow-up tickets (see "Done"). Tickets are at most 3 points (about 450 lines), so a lane's review is small.
 
-**The standing rule, which the levels serve and never weaken:** after each epic, run an iterative adversarial review that checks for general issues, security, code quality and maintainability, and whether a senior developer would be impressed with the code. A change may merge when no critical or high finding is open and no finding is a live exposure (see "Done" below); lesser findings may become follow-up tickets. If the same bug or the same kind of bug comes back a second round, ask the reviewer that raised it how to fix it before coding. Recurring issues are usually architectural, so do things the right way, not just the fast way, unless told to do it the fast way.
+The diff can only raise the level: sensitive paths force level 3, a large diff or a refuted assumption adds one. An epic with two or more lanes gets one review of the merge itself, under the same caps: one Codex round, or two for an epic that touches security, money or migrations.
+
+**The standing rule, which the levels serve:** after each epic, run the review above (general issues, security, code quality and maintainability, and whether a senior developer would be impressed with the code), within the round caps. A change may merge when no critical or high finding is open and no finding is a live exposure (see "Done" below); lesser findings become follow-up tickets. If the same bug or the same kind of bug comes back a second round, ask the reviewer that raised it how to fix it before coding. Recurring issues are usually architectural, so do things the right way, not just the fast way, unless told to do it the fast way.
 
 **Who reviews when (Jason, 30 November 2026; replaces every older "z.ai is the second reviewer" rule):**
 
 1. **Codex reviews every middle round.** It is the primary reviewer and finds most of the real high and medium issues. Split the work into parts (below) and run the parts in parallel.
-2. **One second-opinion pass at the end.** When a Codex round reports nothing blocking (no open critical or high, no live exposure), run one pass over every part with the end reviewer, verify each of its findings yourself, fix what is real, and confirm the fixes with a narrow Codex round.
+2. **One second-opinion pass at the end, for security, money and migration changes only.** After the Codex round, run one pass over every part with the end reviewer, verify each of its findings yourself and fix what is real. That pass is the second and last round; confirm the fixes with tests, not another round.
    - The end reviewer is **Gemini 4 Neon through Jason's Antigravity subscription** (section 6). On real code it found serious issues Codex had missed, including two that would have broken production.
    - **While Gemini has no credits, the end pass is z.ai.** z.ai never runs in the middle rounds: it is several times slower, allows one call at a time and finds mostly lows.
 3. **A vendor never reviews its own code.** If Codex wrote a lane, review it with Gemini (or z.ai) plus Claude instead.
 
-So: every epic gets Codex on its merged diff, in parts, until clean, then the end pass, whatever the levels of its lanes. The level decides how much review a lane gets on the way there.
+So: ordinary changes get one Codex round; security, money and migration changes get Codex, then the end pass, and no more.
 
-**Review in parts.** Split an epic's changes into about 8 parts of 8 to 14 files each, by area (for example: write guard, paid work, capture, Undo, frontend). A whole-epic prompt gives shallow findings. One prompt per part (prompt 5): what the epic does, the files in the part, the `git diff <base> HEAD -- <files>` to read, the earlier rounds' findings marked fixed with their invariant and proving test, not to re-raise a fixed finding unless its fix is wrong or incomplete (and to say which), what to look for, and "if the code meets the bar, say impressed; do not raise speculative findings to fill the list". Store each answer as `.lbo/reviews/<lane>-code-r<N>-<reviewer>-<part>.json` and import it.
+**Review in parts.** Where a round covers a big diff (the merged epic, or a level 3 change), split it into about 8 parts of 8 to 14 files each, by area (for example: write guard, paid work, capture, Undo, frontend). A whole-epic prompt gives shallow findings. One prompt per part (prompt 5): what the epic does, the files in the part, the `git diff <base> HEAD -- <files>` to read, the earlier rounds' findings marked fixed with their invariant and proving test, not to re-raise a fixed finding unless its fix is wrong or incomplete (and to say which), what to look for, and "if the code meets the bar, say impressed; do not raise speculative findings to fill the list". Store each answer as `.lbo/reviews/<lane>-code-r<N>-<reviewer>-<part>.json` and import it.
 
 Rules for every round:
 
 - **Gates first.** No reviewer sees a lane until tier 1 is green.
-- **A different vendor from the coder.** Codex is the default lane and middle-round reviewer (in the baseline it reproduced failures and had the fewest findings recorded as wrong). The end reviewer joins once, at the end of every epic review and of every level 3 lane.
+- **A different vendor from the coder.** Codex is the default lane and middle-round reviewer (in the baseline it reproduced failures and had the fewest findings recorded as wrong). The end reviewer joins once, on level 3 changes only.
 - **Right over fast.** When a finding points at the structure (who owns a lock, where a check lives, two copies of one rule), fix the structure. Do not add a patch per symptom to save a round.
 - **Use prompt 5.** It names what is already enforced, points at `.lbo/invariants.md`, includes the test files, and asks for JSON. Give a focused diff or named files, never the whole epic.
 - **Log the round**: `LBO finding import FILE --round N --reviewer NAME`. A clean round is logged the same way with an empty list.
@@ -108,11 +124,8 @@ Rules for every round:
 - **Handle end-pass findings with care.** Gemini is precise (29 of 29 findings real or partly real in our trial) but rates about half one level too high and repeats an issue across parts. Before fixing, mark each REAL, PARTLY REAL or WRONG against the code, set the severity yourself, merge duplicates and check a later commit has not already fixed it. Rejected findings get a disposition with evidence and are named in the next round's prompt.
 - **Close each real finding with four things:** the code fix (following the design, not a widened bypass), a new test proven with `LBO run --expect-fail`, an invariant line in `.lbo/invariants.md`, and `LBO finding dispose`.
 - **Many findings: up to three parallel fix lanes** split by file area, each in its own worktree and branch, its own test database and container prefix. Only one lane may add migrations. Merge the side branches back into the lane branch afterwards; the `.lbo` ledgers are append-only, so keep every line from both sides.
-- **Narrow the confirming rounds** to the fixes and the new diff once a lane is down to one or two findings. Tell each round what changed and ask for regressions in the fixes.
-- **When the same bug or the same kind of bug comes back a second round, stop patching.** Ask the reviewer that raised it how it would fix it (prompt 6), give that design to the fix agent with "build exactly this", and add its invariants to the invariants file. Do the same at round four if a lane is still not clean, even when the findings differ, and whenever rounds start to circle. Do not wait for round ten.
-- **After more than about five rounds, close with one fresh full pass** (prompt 7).
-- **Round 5 is a design gate.** If round 5 still has an open critical or high finding or a live exposure, do not run round 6 as another patch round: ask the reviewer for the structural fix (prompt 6), even when the findings look different, and build that.
-- **Round 8 is a hard stop.** If round 8 still has a blocking finding, stop the lane: no round 9. Report to whoever runs the build (Bot Orchestrator, or the user directly) what the open findings have in common and the options (the structural fix, a narrower scope, or accepting named residue), and wait for the user's decision. Rounds past 8 have been the largest single cost in this process.
+- **When the same bug or the same kind of bug comes back in a second round, stop patching.** Ask the reviewer that raised it how it would fix it (prompt 6), give that design to the fix agent with "build exactly this", and add its invariants to the invariants file. With the round caps this is the last round, so a repeat goes to Jason with the reviewer's structural fix and a size, not into another round.
+- **The caps replace the old round 5 design gate and round 8 hard stop.** Rounds do not accumulate: one for ordinary changes, two for security, money and migrations. If the cap is reached with a blocking finding, stop the lane and report to whoever runs the build (Bot Orchestrator, or the user directly): what the open findings have in common, and the options (the structural fix, a narrower scope, or accepting named residue). Findings that are outside the ticket's own change are follow-up tickets, never more rounds.
 
 What each kind of finding becomes:
 
@@ -126,7 +139,7 @@ What each kind of finding becomes:
 
 - **Prepare the merge while lanes are still in review.** Build the integration branch from what production runs as soon as the first lanes are clean, re-chain migrations, and run tier 2 there.
 - **Ship in batches when one lane is the long pole.** Clean lanes do not wait for the slowest one.
-- **Tier 3 once per release candidate.** Merges to the production branch and deploys follow the project's own approval rules. This skill does not grant them.
+- **Small releases.** Each active project ships a release every day or every other day, one approval from Jason per release. The first release to users is within 2 days of the epic starting. Unfinished work ships hidden behind a per-business or per-feature switch where the project has one. Tier 3 (the full suite) runs once per release, at most once a day, on the project's own machine. Merges to the production branch and deploys follow the project's own approval rules. This skill does not grant them.
 - **Lanes built on the IdeaFlow box** (a Linux agent machine with read-only GitHub deploy keys, so nothing there can push). The lane commits on the box. The PC fetches the lane branch from the box (`git fetch agentbox <branch>`, where `agentbox` is the PC's SSH remote for the box's checkout), merges, and pushes main; any pull request is opened from the PC too. The box never pushes and never opens a pull request.
 
 ## 6. Vendors
@@ -198,4 +211,4 @@ Each agent starts with none of your knowledge of the machine. Keep the project's
 
 ## What not to save on
 
-Do not skip a review the level requires, run fewer tests than the tier requires, or deploy without the project's live checks to save tokens. A production defect costs more than the review that would have caught it.
+Do not skip the review a level requires (its cap is a ceiling, not a reason to skip the first round), run fewer tests than the tier requires, or deploy without the project's live checks to save tokens. A production defect costs more than the review that would have caught it.

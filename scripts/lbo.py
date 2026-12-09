@@ -36,11 +36,14 @@ GENERIC_STEMS = {"index", "utils", "util", "types", "main", "app", "base", "comm
                  "layout", "__init__", "conftest", "setup"}
 REVIEW = {
     0: "Gates only. No reviewer.",
-    1: "One reviewer from a different vendor than the coder: one round plus one confirming round.",
-    2: "One reviewer, iterated until no critical or high finding is open and none is a live exposure; "
-       "medium and low findings may become follow-up tickets (story-pointed, linked to the epic, in the backlog).",
-    3: "Codex in parts, iterated until clean, then one end pass by a second vendor (Gemini; z.ai while Gemini has no credits).",
+    1: "One round by Codex (a different vendor from the coder).",
+    2: "One round by Codex (a different vendor from the coder).",
+    3: "At most two rounds: Codex, then one end pass by a second vendor (Gemini; z.ai while Gemini has no credits).",
 }
+# Review rounds allowed per level. Past the cap, an open critical or high finding or a live
+# exposure goes to Jason; medium and low findings become follow-up tickets.
+ROUND_CAP = {0: 0, 1: 1, 2: 1, 3: 2}
+MAX_ROUND_CAP = max(ROUND_CAP.values())
 
 
 def sh(args, cwd=None):
@@ -238,6 +241,7 @@ def cmd_level(a):
 
 def print_level(level, files, size, reasons):
     print(json.dumps({"lane": branch(), "level": level, "review": REVIEW[level],
+                      "max_rounds": ROUND_CAP[level],
                       "files_changed": len(files), "diff_lines": size, "reasons": reasons},
                      indent=2))
 
@@ -438,11 +442,10 @@ def remove_containers(rid):
     return sorted(found - left), problems
 
 
-FULL_RUNS_PER_LANE = 2
-
-
-def full_runs(lane):
-    return [r for r in read_rows("runs.jsonl") if r.get("scope") == "full" and r.get("lane") == lane]
+def full_runs_today():
+    today = now()[:10]
+    return [r for r in read_rows("runs.jsonl")
+            if r.get("scope") == "full" and str(r.get("at", ""))[:10] == today]
 
 
 def cmd_run(a):
@@ -453,10 +456,11 @@ def cmd_run(a):
     if a.reason is not None and not reason:
         sys.exit("lbo: --reason needs some text")
     if a.scope == "full" and not a.expect_fail and not reason:
-        done = len(full_runs(branch()))
-        if done >= FULL_RUNS_PER_LANE:
-            sys.exit(f'lbo: lane {branch()} has had {done} full runs (the limit is '
-                     f'{FULL_RUNS_PER_LANE}); add --reason "<why another full run>" to run one more.')
+        done = len(full_runs_today())
+        if done:
+            sys.exit(f'lbo: a full run has already been made today ({done}). A project runs one full '
+                     'suite per release, at most once a day, on its own machine; lanes run only the '
+                     'tests for what they touched. Add --reason "<why another full run>" to run one more.')
     line = command_line(cmd)
     logs = lbo_dir() / "runs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -522,8 +526,19 @@ def finding_row(lane, rnd, reviewer, item):
             "file": str(item.get("file") or ""), "title": title[:300]}
 
 
+def check_round_cap(a):
+    cap = ROUND_CAP[a.level] if a.level is not None else MAX_ROUND_CAP
+    if a.round > cap and not a.over_cap:
+        sys.exit(f"lbo: round {a.round} is over the cap of {cap} for "
+                 f"{'level ' + str(a.level) if a.level is not None else 'any level'}. Open critical or high "
+                 "findings or a live exposure go to Jason; medium and low become follow-up tickets. "
+                 'To log it anyway add --over-cap "<who approved it>".')
+
+
 def cmd_finding(a):
     lane = getattr(a, "lane", None) or branch()
+    if a.action in ("import", "add"):
+        check_round_cap(a)
     if a.action == "import":
         data = json.loads(pathlib.Path(a.file).read_text(encoding="utf-8", errors="replace"))
         items = data.get("findings", []) if isinstance(data, dict) else data
@@ -725,7 +740,7 @@ def cmd_report(a):
         if r.get("scope") == "full":
             lanes.setdefault(r.get("lane") or "unknown", []).append(r)
     if lanes:
-        print("\nFull runs per lane (reasons given for runs beyond the limit):")
+        print("\nFull runs per lane (reasons given for runs beyond one a day):")
         for lane, rs in sorted(lanes.items()):
             reasons = "; ".join(r["reason"] for r in rs if r.get("reason"))
             print(f"  {len(rs):>3}  {lane}" + (f"  [{reasons}]" if reasons else ""))
@@ -761,7 +776,7 @@ def main():
     p.add_argument("--scope", choices=["full", "focused", "other"], default="other")
     p.add_argument("--cwd", help="folder relative to the repo root")
     p.add_argument("--timeout", type=float, help="minutes")
-    p.add_argument("--reason", help="why this lane needs a third or later full run")
+    p.add_argument("--reason", help="why a second full run is needed today")
     p.add_argument("--tail", type=int, default=40)
     p.add_argument("--expect-fail", action="store_true",
                    help="a proof run: the command is meant to fail (test without its fix)")
@@ -775,8 +790,12 @@ def main():
     q.add_argument("--round", type=int, required=True)
     q.add_argument("--reviewer", required=True)
     q.add_argument("--lane")
+    q.add_argument("--level", type=int, choices=sorted(ROUND_CAP), help="the lane's level, to apply its round cap")
+    q.add_argument("--over-cap", help="who approved a round past the cap")
     q = fs.add_parser("add")
     q.add_argument("--round", type=int, required=True)
+    q.add_argument("--level", type=int, choices=sorted(ROUND_CAP))
+    q.add_argument("--over-cap")
     q.add_argument("--reviewer", required=True)
     q.add_argument("--severity", choices=SEVERITIES, required=True)
     q.add_argument("--class", dest="cls", choices=CLASSES, default="unclassified")
