@@ -1,7 +1,7 @@
 ---
 name: lean-build
 description: How to take a multi-ticket software build from a ticket or an epic to a deploy with fewer review rounds and less test time. Uses a helper script (lbo) that picks the review level, picks the tests, runs them without polling, logs review findings and clears finished worktrees. Use when orchestrating tickets, lanes, subagents, adversarial reviews, tests or merges, or when the project has a .lbo folder.
-version: 2026-12-09
+version: 2026-12-11
 ---
 # Lean build orchestration
 
@@ -36,7 +36,7 @@ Work arrives two ways: a lightweight inbox of small items (a kanban or bug-captu
 - **Inbox item** (front-end fixes, improvements, small features). Give it one acceptance line and a label. Batch small items into one lane. If it would touch three or more modules, the schema or a sensitive path, promote it to a tracker ticket.
 - **Tracker epic** (anything complicated). Write tickets from the template (prompt 1). Then, in order:
   1. **Epic review** by a different model from the writer (prompt 2). Recommendations go to the user.
-  2. **Assumption and data check**, read-only (prompt 3), against the repository and a snapshot of the schema with sample rows. Refuted goes back to the writer with the evidence. Unknown goes to the user. Never let a model guess here.
+  2. **Assumption and data check**, read-only (prompt 3), against the repository and a snapshot of the schema with sample rows. Refuted goes back to the writer with the evidence. Unknown goes to the user. Never let a model guess here. Log the verdicts with `LBO assume import FILE --ticket KEY` (add `--after-coding` for a check made once coding has begun), and pass `--ticket KEY` to `LBO level`: a refuted assumption logged after coding began raises the level, and `open_assumptions` lists what is still unproven. On a level 3 ticket a claim about all rows that only the sample rows support (`consistent-with-sample`) is not verified until a schema constraint or a read-only count backs it.
   3. The user approves the batch, with its budget (section 0). A ticket over 3 points is split first.
 
 For any ticket that writes data, the **State and concurrency** block of the template is required. It is where most later findings come from: name the one writer of each field, answer "what if two requests do this at once", state the tenant scoping, and list what must stay true. Put those invariants in `.lbo/invariants.md` with the test that proves each.
@@ -83,7 +83,7 @@ LBO run --name NAME --scope focused|full --tier N [--cwd DIR] [--timeout MIN] --
 ## 4. Review: the level is computed, the bar is fixed
 
 ```
-LBO level --labels LABELS [--refuted]
+LBO level --labels LABELS [--ticket KEY] [--refuted]
 ```
 
 | Level | Applies to | Review (cap) |
@@ -117,11 +117,11 @@ Rules for every round:
 - **A different vendor from the coder.** Codex is the default lane and middle-round reviewer (in the baseline it reproduced failures and had the fewest findings recorded as wrong). The end reviewer joins once, on level 3 changes only.
 - **Right over fast.** When a finding points at the structure (who owns a lock, where a check lives, two copies of one rule), fix the structure. Do not add a patch per symptom to save a round.
 - **Use prompt 5.** It names what is already enforced, points at `.lbo/invariants.md`, includes the test files, and asks for JSON. Give a focused diff or named files, never the whole epic.
-- **Log the round**: `LBO finding import FILE --round N --reviewer NAME`. A clean round is logged the same way with an empty list.
-- **Verify every finding before acting**, then record it: `LBO finding dispose --id ID --real yes|no --became fix|rule|test|invariant|declined`. Reviewers are confidently wrong sometimes, and an unrecorded disposition cannot be measured later.
+- **Log the round**: `LBO finding import FILE --round N --reviewer NAME --level L`. A clean round is logged the same way with an empty list. Always pass `--level`: the report compares reviewers only within the same level and round. The import keeps each finding's detail, fix and line, labels a finding with no file and line as unsupported, and records the reply's verdict.
+- **Verify every finding before acting**, then record it: `LBO finding dispose --id ID --real yes|no --became fix|rule|test|invariant|declined`. Reviewers are confidently wrong sometimes, and an unrecorded disposition cannot be measured later. When you change a finding's severity, record it too: `--severity critical|high|medium|low`. The report counts the corrected severity and shows how often each reviewer was raised or lowered.
 - **Every fix carries a test proven to fail without it.** Commit, revert the fix in a way that reproduces the bug, see the test fail, restore. Check the reverted line is present before trusting a failure.
 - **Done** (Jason, 9 December 2026: "change the rules so that we can have follow-up tickets"). A change may merge when no critical or high finding is open and no finding is a live exposure, meaning something a real user could hit on production today. Medium and low findings that are not live exposures may become follow-up tickets instead of blocking: one ticket per finding, or per closely related group, each story-pointed on Jason's scale, linked to the epic and in the backlog. Fixing a finding in the same round is still fine when it is quick. Never drop a finding without either a fix, a ticket or a recorded `declined` disposition, and never ticket a critical, high or live-exposure finding: those get fixed first. "Clean" elsewhere in this skill means nothing blocking by this rule.
-- **Handle end-pass findings with care.** Gemini is precise (29 of 29 findings real or partly real in our trial) but rates about half one level too high and repeats an issue across parts. Before fixing, mark each REAL, PARTLY REAL or WRONG against the code, set the severity yourself, merge duplicates and check a later commit has not already fixed it. Rejected findings get a disposition with evidence and are named in the next round's prompt.
+- **Handle end-pass findings with care.** Gemini is precise (29 of 29 findings real or partly real in our trial) but rates about half one level too high and repeats an issue across parts. Before fixing, mark each REAL, PARTLY REAL or WRONG against the code, set the severity yourself (and record it with `dispose --severity`), merge duplicates and check a later commit has not already fixed it. Rejected findings get a disposition with evidence and are named in the next round's prompt. On level 3 the end pass also receives the list of verified assumptions with their evidence (prompt 5's optional block) and spot-checks the ones its part depends on.
 - **Close each real finding with four things:** the code fix (following the design, not a widened bypass), a new test proven with `LBO run --expect-fail`, an invariant line in `.lbo/invariants.md`, and `LBO finding dispose`.
 - **Many findings: up to three parallel fix lanes** split by file area, each in its own worktree and branch, its own test database and container prefix. Only one lane may add migrations. Merge the side branches back into the lane branch afterwards; the `.lbo` ledgers are append-only, so keep every line from both sides.
 - **When the same bug or the same kind of bug comes back in a second round, stop patching.** Ask the reviewer that raised it how it would fix it (prompt 6), give that design to the fix agent with "build exactly this", and add its invariants to the invariants file. With the round caps this is the last round, so a repeat goes to Jason with the reviewer's structural fix and a size, not into another round.
@@ -196,7 +196,7 @@ Use the reviewer commands recorded in the project's CLAUDE.md where they differ.
 - **Commit and push often:** each green fix, and at least hourly. Unfinished work goes up as a labelled `wip(...)` commit that passes the pre-commit hook. Push lane branches only (on the IdeaFlow box, commit them: it cannot push, and the PC fetches them); never push or merge to main, deploy, or SSH to production (Jason does that). Never use `git stash`.
 - **One agent per worktree**, and an agent never spawns helpers in its own worktree. Briefs end with a report of about 150 words so the conductor's context stays small.
 - **Watchdog while lanes run:** an hourly check for stalls (no run, review or commit for 90 minutes), uncommitted work older than an hour, branches ahead of their remote, and stuck containers.
-- **At a pause or the end:** stop every agent with background work, check for leftover servers and test runs by port and process, push every branch (commit it, on the IdeaFlow box), update the state file, and run `LBO report`. Give the user its numbers: rounds per lane, findings by class, findings recorded as wrong per reviewer, test hours, escapes.
+- **At a pause or the end:** stop every agent with background work, check for leftover servers and test runs by port and process, push every branch (commit it, on the IdeaFlow box), update the state file, and run `LBO report` and `LBO invariants check` (each line of `.lbo/invariants.md` must name a test file that exists; fix or remove a failing line before reviewers are told it is enforced). Give the user the report's numbers: rounds per lane, findings by class, findings recorded as wrong per reviewer, test hours, escapes, and the evidence numbers: findings that are supported, the per-level comparison of reviewers, severity corrections, verdicts, and the assumption counts (the share refuted or unknown shows whether the assumption check earns its place). Escapes are read against the number of full runs: with fewer than `escape_min_full_runs` full runs, zero escapes is not evidence that test selection works.
 
 ## 8. Environment traps go in every brief
 

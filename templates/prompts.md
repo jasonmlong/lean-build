@@ -54,13 +54,20 @@ You are checking assumptions, not reviewing design. You may read the repository 
 files in SNAPSHOT_DIR (schema and sample rows). You may not write, and you may not guess.
 
 For each numbered assumption below return one JSON object:
-{"n": 1, "verdict": "verified" | "refuted" | "unknown", "evidence": "path:line or table.column and what it shows"}
+{"n": 1, "verdict": "verified" | "refuted" | "unknown" | "consistent-with-sample",
+ "evidence": "path:line or table.column and what it shows"}
 
 "unknown" is the right answer when the evidence is not in what you can read.
+Use "consistent-with-sample" when the only support is the sample rows and the claim is about
+all rows. "verified" requires a schema constraint, a code path that enforces it, or a full
+read-only count.
 Return a JSON array and nothing else.
 
 ASSUMPTIONS:
 ```
+
+Log the reply with `LBO assume import FILE --ticket KEY`. On a level 3 ticket,
+consistent-with-sample counts as unknown until a constraint or a read-only count backs it.
 
 Refuted goes back to the ticket writer with the evidence. Unknown goes to the person who owns the product.
 
@@ -99,6 +106,9 @@ whether a senior developer would be impressed with this code. Critical and high 
 anything a real user could hit on production today (a live exposure), block the merge; mark a
 live exposure in its detail. Medium and low findings are ticketed, so rate severity carefully.
 WHAT THE EPIC DOES, IN TWO SENTENCES.
+[Level 3 end pass only: Assumptions this work relies on, checked by another reviewer:
+LIST WITH EVIDENCE. Spot-check the ones this part depends on. If one is false, report it
+as a semantic finding with the evidence.]
 Files in this part: FILE LIST. Read `git diff BASE HEAD -- FILES` and the files themselves.
 Earlier rounds' findings, all fixed, each with its invariant and proving test: LIST.
 Do not re-raise a fixed finding unless its fix is wrong or incomplete; if so, say which.
@@ -116,9 +126,11 @@ Return JSON and nothing else:
 {"verdict": "impressed" | "not yet" | "annoyed", "why": "one sentence",
  "findings": [{"severity": "critical|high|medium|low",
                "class": "pattern|convention|semantic|test-gap",
-               "file": "path", "title": "the defect in one sentence",
+               "file": "path", "line": 123, "title": "the defect in one sentence",
                "detail": "the failing scenario: inputs or state, then the wrong result",
                "fix": "the smallest change that removes it"}]}
+
+A finding without a file and line is logged as unsupported.
 
 class: "pattern" only if a lint or AST rule could catch it; "convention" if it breaks a rule
 written in CLAUDE.md; "test-gap" for a missing or vacuous test; otherwise "semantic".

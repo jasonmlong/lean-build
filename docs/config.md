@@ -18,6 +18,7 @@
 | `prod_hosts` | `[]` | Production hostnames. Test files that name one are never selected, and the script warns before a full run |
 | `max_fraction` | `0.4` | If the selection exceeds this share of a suite's test files, run the full suite |
 | `max_files` | `80` | If the selection exceeds this many test files, run the full suite |
+| `escape_min_full_runs` | `5` | `LBO report` prints "Test selection is not yet tested" while fewer full runs than this are recorded. Zero escapes over a few full runs is not evidence that test selection works |
 | `lint` | `[]` | Lint commands printed for tiers 0 to 2 |
 | `lint_full` | `lint` | Lint commands printed for tier 3 |
 | `suites` | | Map of suite name to suite settings |
@@ -44,21 +45,32 @@ In any command, `{main}` is replaced by the main checkout's path. Use it for too
 
 | File | Contents |
 | --- | --- |
-| `.lbo/findings.jsonl` | One line per finding, clean round, disposition or escape. Append-only, merged with `merge=union` |
+| `.lbo/findings.jsonl` | One line per finding, clean round, verdict, disposition, assumption check or escape. Append-only, merged with `merge=union`. Rows from before a field existed lack it, and the report shows "not recorded" or level `unknown` for them |
 | `.lbo/runs.jsonl` | One line per `LBO run`: name, lane, tier, scope, seconds, exit code, log path |
 | `.lbo/runs/*.log` | Full output of each run. Ignored by git |
-| `.lbo/invariants.md` | Rules the code relies on, each with the test that proves it. Written by people and agents, read by reviewers |
+| `.lbo/invariants.md` | Rules the code relies on, each with the test that proves it. Written by people and agents, read by reviewers. `LBO invariants check` fails a list line that names no existing test file |
 
 ## Reviewer findings format
 
 `LBO finding import` reads a JSON array, or an object with a `findings` array:
 
 ```json
-{"verdict": "impressed",
+{"verdict": "impressed", "why": "one sentence",
  "findings": [
-   {"severity": "high", "class": "semantic", "file": "app/locks.py",
-    "title": "Two requests can both pass the check before either commits"}
+   {"severity": "high", "class": "semantic", "file": "app/locks.py", "line": 41,
+    "title": "Two requests can both pass the check before either commits",
+    "detail": "the failing scenario", "fix": "the smallest change"}
  ]}
 ```
 
-`severity` is `critical`, `high`, `medium` or `low`. `class` is `pattern`, `convention`, `semantic` or `test-gap`. An empty list records a clean round.
+`severity` is `critical`, `high`, `medium` or `low`. `class` is `pattern`, `convention`, `semantic` or `test-gap`. An empty list records a clean round. `detail` and `fix` are kept up to 2,000 characters each. The line comes from `line`, or from a `file` such as `app/locks.py:41`. A finding is stored as supported when it has a file and a line, or a `path:line` reference in its detail. `--level` stores the lane's level on every row of the import. A `verdict` of `impressed`, `not yet` or `annoyed` is stored as its own row; anything else is stored as `unrecorded`.
+
+## Assumption check format
+
+`LBO assume import` reads the JSON array that prompt 3 returns, one object per assumption:
+
+```json
+[{"n": 1, "verdict": "consistent-with-sample", "evidence": "db/schema.sql:12, 5 sample rows"}]
+```
+
+`verdict` is `verified`, `refuted`, `unknown` or `consistent-with-sample`; anything else is stored as `unknown` with a warning. `--after-coding` marks the check as made after coding began. Where an assumption number is checked more than once, the latest row counts.

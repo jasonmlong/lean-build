@@ -66,10 +66,15 @@ Run from anywhere inside a project checkout or worktree. `LBO` is `python <skill
 | `LBO run --name N --scope focused --tier 1 [--timeout MIN] -- CMD` | Run CMD to completion, log it, print the tail, record the time |
 | `LBO run --scope full --reason "WHY" ...` | One full run per project per day (one per release); a second the same day is refused unless `--reason` is given, and the reason is recorded and shown by `LBO report` |
 | `LBO run --expect-fail ...` | A proof run: the command is meant to fail (a test without its fix) |
-| `LBO finding import FILE --round 2 --reviewer codex --level 3` | Log a reviewer's findings from JSON; refused past the level's round cap unless `--over-cap "who"` |
-| `LBO finding dispose --id ID --real no --became declined` | Record what happened to a finding |
+| `LBO finding import FILE --round 2 --reviewer codex --level 3` | Log a reviewer's findings from JSON (detail, fix, line, whether each is supported by a file and line, the level, and the reply's verdict); refused past the level's round cap unless `--over-cap "who"` |
+| `LBO finding add ... --line N` | Log one finding by hand |
+| `LBO finding dispose --id ID --real no --became declined [--severity S]` | Record what happened to a finding, and its corrected severity |
+| `LBO assume import FILE --ticket KEY [--lane L] [--checker NAME] [--after-coding]` | Log the assumption check's verdicts (verified, refuted, unknown, consistent-with-sample) |
+| `LBO assume list [--ticket KEY]` | The latest verdict per ticket and assumption |
+| `LBO level --labels L --ticket KEY` | Also reads the ticket's assumptions: refuted after coding began raises one level, and `open_assumptions` lists what is unproven |
+| `LBO invariants check` | Every list line in `.lbo/invariants.md` must name a test file that exists; exit 1 if not |
 | `LBO escape --test T --reason R` | Log a test the selection wrongly skipped |
-| `LBO report` | Rounds per lane, findings by class, wrong findings per reviewer, test hours |
+| `LBO report` | Rounds per lane, findings by class, wrong findings per reviewer, evidence by reviewer, reviewers compared per level and round, severity corrections, verdicts, escapes against full runs, assumption counts, test hours |
 | `LBO worktrees [--sizes] [--remove]` | List lane worktrees that are merged and clean, and optionally remove them |
 
 ### Review levels
