@@ -416,6 +416,223 @@ class LboTest(unittest.TestCase):
         out = json.loads(lbo(wt, "level", "--labels", "ui").stdout)
         self.assertEqual(out["level"], 1)
 
+    # ------------------------------------------------------------ evidence ledger
+
+    def findings_rows(self):
+        p = self.repo / ".lbo" / "findings.jsonl"
+        return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
+
+    def import_reply(self, reply, rnd, reviewer, *extra, name="reply.json"):
+        f = self.repo / name
+        f.write_text(json.dumps(reply), encoding="utf-8")
+        return lbo(self.repo, "finding", "import", str(f), "--round", str(rnd),
+                   "--reviewer", reviewer, *extra)
+
+    def table_rows(self, report):
+        """Each report line as its whitespace-separated words, to compare without padding."""
+        return [ln.split() for ln in report.splitlines()]
+
+    def test_import_keeps_detail_fix_line_level_and_support(self):
+        self.import_reply({"findings": [
+            {"severity": "high", "class": "semantic", "file": "a.py", "line": 7,
+             "title": "line field", "detail": "d" * 3000, "fix": "f" * 3000},
+            {"severity": "low", "file": "b.py:12", "title": "file suffix"},
+            {"severity": "low", "title": "path in detail", "detail": "see src/x.py:40 for it"},
+            {"severity": "low", "file": "c.py", "title": "no line"}]},
+            1, "codex", "--level", "3")
+        rows = {r["title"]: r for r in self.findings_rows() if r["type"] == "finding"}
+        a = rows["line field"]
+        self.assertEqual((a["line"], a["file"], a["supported"], a["level"]), (7, "a.py", True, 3))
+        self.assertEqual((len(a["detail"]), len(a["fix"])), (2000, 2000))
+        b = rows["file suffix"]
+        self.assertEqual((b["file"], b["line"], b["supported"]), ("b.py", 12, True))
+        self.assertTrue(rows["path in detail"]["supported"])
+        c = rows["no line"]
+        self.assertFalse(c["supported"])
+        self.assertNotIn("line", c)
+        self.assertEqual(c["level"], 3)
+
+    def test_import_without_level_stores_none_and_clean_round_gets_level(self):
+        self.import_reply([{"title": "t", "file": "a.py", "line": 1}], 1, "codex")
+        self.assertNotIn("level", self.findings_rows()[0])
+        self.import_reply([], 1, "gemini", "--level", "3", name="empty.json")
+        clean = self.findings_rows()[-1]
+        self.assertEqual((clean["type"], clean["level"]), ("clean-round", 3))
+
+    def test_finding_add_takes_a_line_and_marks_support(self):
+        lbo(self.repo, "finding", "add", "--round", "1", "--reviewer", "codex", "--severity",
+            "low", "--file", "a.py", "--line", "9", "--title", "t")
+        row = self.findings_rows()[0]
+        self.assertEqual((row["line"], row["supported"]), (9, True))
+
+    def test_a_verdict_in_the_reply_is_recorded_and_reported(self):
+        self.import_reply({"verdict": "Not Yet", "why": "races remain", "findings": []},
+                          2, "codex", "--level", "3")
+        self.import_reply({"verdict": "dazzled", "findings": []}, 2, "gemini", name="g.json")
+        v = [r for r in self.findings_rows() if r["type"] == "verdict"]
+        self.assertEqual([(r["reviewer"], r["verdict"], r["level"]) for r in v],
+                         [("codex", "not-yet", 3), ("gemini", "unrecorded", None)])
+        self.assertEqual(v[0]["why"], "races remain")
+        report = lbo(self.repo, "report").stdout
+        rows = self.table_rows(report)
+        self.assertIn("codex impressed 0, not yet 1, annoyed 0".split(), rows)
+        self.assertIn("gemini impressed 0, not yet 0, annoyed 0, unrecorded 1".split(), rows)
+
+    def test_dispose_severity_corrects_the_counts_and_is_counted(self):
+        out = self.import_reply({"findings": [
+            {"severity": "high", "file": "a.py", "line": 1, "title": "inflated"},
+            {"severity": "low", "file": "a.py", "line": 2, "title": "understated"}]},
+            1, "codex", "--level", "3")
+        ids = [x.split()[0] for x in out.stdout.splitlines()[1:]]
+        before = lbo(self.repo, "report").stdout
+        self.assertIn(["3", "1", "codex", "2", "1", "0"], self.table_rows(before))
+        lbo(self.repo, "finding", "dispose", "--id", ids[0], "--real", "yes", "--severity", "medium")
+        report = lbo(self.repo, "report").stdout
+        self.assertIn(["3", "1", "codex", "2", "0", "0"], self.table_rows(report))
+        self.assertIn(["codex", "2", "/", "0", "/", "0"], self.table_rows(report))
+        self.assertIn(["codex", "raised", "0,", "lowered", "1"], self.table_rows(report))
+        lbo(self.repo, "finding", "dispose", "--id", ids[1], "--real", "yes", "--severity", "high")
+        again = lbo(self.repo, "report").stdout
+        self.assertIn(["codex", "raised", "1,", "lowered", "1"], self.table_rows(again))
+        self.assertIn(["codex", "2", "/", "1", "/", "0"], self.table_rows(again))
+
+    def test_old_rows_without_the_new_fields_still_report(self):
+        old = [{"type": "finding", "id": "abc12345", "at": "2026-12-01T00:00:00+00:00",
+                "lane": "lane", "round": 1, "reviewer": "codex", "severity": "high",
+                "class": "semantic", "file": "a.py", "title": "old"},
+               {"type": "clean-round", "at": "2026-12-01T00:00:00+00:00", "lane": "lane",
+                "round": 2, "reviewer": "codex"}]
+        write(self.repo, ".lbo/findings.jsonl", "".join(json.dumps(r) + "\n" for r in old))
+        report = lbo(self.repo, "report").stdout
+        rows = self.table_rows(report)
+        self.assertIn(["codex", "1", "/", "1", "/", "0"], rows)
+        self.assertIn(["codex", "0", "0", "1"], rows)
+        self.assertIn(["unknown", "1", "codex", "1", "1", "0"], rows)
+        self.assertIn(["unknown", "2", "codex", "0", "0", "0"], rows)
+        self.assertIn(["none", "recorded"], rows)
+
+    def write_assumptions(self, items, name="assume.json"):
+        f = self.repo / name
+        f.write_text(json.dumps(items), encoding="utf-8")
+        return str(f)
+
+    def test_assume_import_normalizes_verdicts_and_warns_on_an_invalid_one(self):
+        f = self.write_assumptions([
+            {"n": 1, "verdict": " Verified ", "evidence": "db/schema.sql:4"},
+            {"n": 2, "verdict": "Consistent with sample", "evidence": "5 rows"},
+            {"n": 3, "verdict": "mostly", "evidence": "?"},
+            {"n": 4, "verdict": "refuted", "evidence": "app.py:9 says otherwise"},
+            {"verdict": "verified"}])
+        r = lbo(self.repo, "assume", "import", f, "--ticket", "IDEA-1")
+        rows = [x for x in self.findings_rows() if x["type"] == "assumption"]
+        self.assertEqual([(x["n"], x["verdict"]) for x in rows],
+                         [(1, "verified"), (2, "consistent-with-sample"), (3, "unknown"),
+                          (4, "refuted")])
+        self.assertEqual((rows[0]["checker"], rows[0]["after_coding"], rows[0]["ticket"]),
+                         ("codex", False, "IDEA-1"))
+        self.assertIn("'mostly', stored as unknown", r.stderr)
+        self.assertIn("no usable", r.stderr)
+        self.assertIn("[refuted] 4: app.py:9 says otherwise", r.stdout)
+        self.assertIn("[consistent-with-sample] 2: 5 rows", r.stdout)
+        self.assertNotIn("[verified]", r.stdout)
+
+    def test_assume_list_shows_the_latest_verdict(self):
+        first = self.write_assumptions([{"n": 1, "verdict": "unknown", "evidence": "no schema"},
+                                        {"n": 2, "verdict": "verified", "evidence": "x"}])
+        lbo(self.repo, "assume", "import", first, "--ticket", "IDEA-1")
+        second = self.write_assumptions([{"n": 1, "verdict": "verified", "evidence": "now seen"}],
+                                        "second.json")
+        lbo(self.repo, "assume", "import", second, "--ticket", "IDEA-1", "--checker", "claude")
+        lbo(self.repo, "assume", "import", second, "--ticket", "IDEA-2")
+        out = lbo(self.repo, "assume", "list", "--ticket", "IDEA-1").stdout.splitlines()
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[0].startswith("IDEA-1  #1  verified  (claude)"), out[0])
+        self.assertIn("IDEA-2", lbo(self.repo, "assume", "list").stdout)
+        report = lbo(self.repo, "report").stdout
+        self.assertIn("## Assumptions (3 checked", report)
+        self.assertIn("Refuted or unknown: 0 of 3 (0%)", report)
+
+    def test_level_with_a_ticket_reads_the_ledger(self):
+        write(self.repo, "web/src/(app)/card.ts", "y\n")
+        late = self.write_assumptions([{"n": 3, "verdict": "refuted", "evidence": "x"}])
+        lbo(self.repo, "assume", "import", late, "--ticket", "T-1", "--after-coding")
+        early = self.write_assumptions([{"n": 1, "verdict": "refuted", "evidence": "x"}], "e.json")
+        lbo(self.repo, "assume", "import", early, "--ticket", "T-2")
+        self.assertEqual(self.level("--labels", "ui")["level"], 1)
+        out = self.level("--labels", "ui", "--ticket", "T-1")
+        self.assertEqual(out["level"], 2)
+        self.assertTrue(any("assumption 3 refuted after coding began (ledger)" in x
+                            for x in out["reasons"]))
+        self.assertEqual(self.level("--labels", "ui", "--ticket", "T-2")["level"], 1)
+        self.assertEqual(self.level("--labels", "ui", "--ticket", "T-1", "--refuted")["level"], 2)
+        fixed = self.write_assumptions([{"n": 3, "verdict": "verified", "evidence": "y"}], "f.json")
+        lbo(self.repo, "assume", "import", fixed, "--ticket", "T-1")
+        self.assertEqual(self.level("--labels", "ui", "--ticket", "T-1")["level"], 1)
+
+    def test_open_assumptions_include_sample_only_claims_at_level_three_only(self):
+        f = self.write_assumptions([
+            {"n": 1, "verdict": "unknown", "evidence": "no data"},
+            {"n": 2, "verdict": "consistent-with-sample", "evidence": "5 rows"},
+            {"n": 3, "verdict": "verified", "evidence": "constraint"}])
+        lbo(self.repo, "assume", "import", f, "--ticket", "T-1")
+        write(self.repo, "web/src/(app)/card.ts", "y\n")
+        low = self.level("--labels", "ui", "--ticket", "T-1")
+        self.assertEqual(low["level"], 1)
+        self.assertEqual([x["n"] for x in low["open_assumptions"]], [1])
+        write(self.repo, "backend/app/auth/session.py", "y\n")
+        high = self.level("--labels", "ui", "--ticket", "T-1")
+        self.assertEqual(high["level"], 3)
+        self.assertEqual([x["n"] for x in high["open_assumptions"]], [1, 2])
+        self.assertEqual(self.level("--labels", "ui")["open_assumptions"], [])
+
+    def invariants(self, text, check=True):
+        write(self.repo, ".lbo/invariants.md", text)
+        return lbo(self.repo, "invariants", "check", check=check)
+
+    def test_invariants_check_passes_existing_tests_and_fails_missing_ones(self):
+        r = self.invariants("# Invariants\n\nProse naming backend/tests/missing.py is ignored.\n\n"
+                            "- One writer per balance. Test: backend/tests/test_billing_calc.py::test_x\n"
+                            "* Scoped by tenant, see `backend/tests/test_auth.py:1`.\n"
+                            "1. Windows form backend\\tests\\test_other.py works too.\n")
+        self.assertIn("3 invariant lines checked, 0 without", r.stdout)
+        r = self.invariants("# Invariants\n\n- Fine. backend/tests/test_auth.py\n"
+                            "- Gone. Test: backend/tests/test_nope.py::test_y\n"
+                            "- No test named at all.\n"
+                            "- Escapes the repo ../../etc/passwd.txt\n", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("line 4: none of backend/tests/test_nope.py exists", r.stdout)
+        self.assertIn("line 5: no test file path named", r.stdout)
+        self.assertIn("line 6:", r.stdout)
+        self.assertNotIn("line 3:", r.stdout)
+        self.assertIn("4 invariant lines checked, 3 without", r.stdout)
+
+    def test_invariants_check_with_no_file_says_so_and_passes(self):
+        r = lbo(self.repo, "invariants", "check")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("No .lbo/invariants.md: nothing to check.", r.stdout)
+
+    def test_invariants_check_falls_back_to_the_main_checkout(self):
+        write(self.repo, ".lbo/invariants.md", "- Gone. backend/tests/test_nope.py\n")
+        run(["git", "checkout", "-q", "main"], self.repo)
+        wt = pathlib.Path(self.dir) / "wt-inv"
+        run(["git", "worktree", "add", "-q", "-b", "lane3", str(wt)], self.repo)
+        r = lbo(wt, "invariants", "check", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("1 invariant lines checked, 1 without", r.stdout)
+
+    def test_escapes_are_shown_over_the_number_of_full_runs(self):
+        lbo(self.repo, "escape", "--test", "t.py", "--reason", "r")
+        report = lbo(self.repo, "report").stdout
+        self.assertIn("Test selection escapes: 1 over 0 full runs\n", report)
+        self.assertIn("Test selection is not yet tested: fewer than 5 full runs recorded.", report)
+        write(self.repo, ".lbo/config.json", json.dumps(dict(CONFIG, escape_min_full_runs=1)))
+        self.full("release")
+        report = lbo(self.repo, "report").stdout
+        self.assertIn("Test selection escapes: 1 over 1 full runs", report)
+        self.assertNotIn("not yet tested", report)
+        write(self.repo, ".lbo/config.json", json.dumps(dict(CONFIG, escape_min_full_runs=2)))
+        self.assertIn("fewer than 2 full runs recorded", lbo(self.repo, "report").stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

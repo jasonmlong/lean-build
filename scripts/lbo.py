@@ -10,6 +10,9 @@ Run from inside a project's git checkout (any worktree):
   python lbo.py finding import FILE ...    log a reviewer's findings (JSON)
   python lbo.py finding add ...            log one finding
   python lbo.py finding dispose ...        record what happened to a finding
+  python lbo.py assume import FILE --ticket K  log the assumption check's verdicts
+  python lbo.py assume list [--ticket K]   the latest verdict per assumption
+  python lbo.py invariants check           each invariants line must name an existing test file
   python lbo.py escape --test X --reason Y log a test the selector wrongly skipped
   python lbo.py report                     rounds, finding classes, test hours
   python lbo.py worktrees [--sizes]        which lane worktrees are safe to remove
@@ -194,6 +197,7 @@ def cmd_init(a):
 
 def cmd_level(a):
     cfg = load_cfg()
+    ticket = latest_assumptions(read_rows("findings.jsonl"), a.ticket) if a.ticket else {}
     files, mb = changed(a.base or cfg.get("base_branch", "main"))
     sens = [f for f in files if hit(f, cfg.get("sensitive_paths", []))]
     more = f" and {len(sens) - 8} more" if len(sens) > 8 else ""
@@ -203,7 +207,7 @@ def cmd_level(a):
         if sens:
             reasons.append(touched + ". If the site now has a dashboard, sign-in or app side, "
                            'it is an app: remove "kind" from .lbo/config.json')
-        print_level(0, files, diff_size(mb), reasons)
+        print_level(0, files, diff_size(mb), reasons, open_assumptions(ticket, 0))
         return
     labels = [x.strip().lower() for x in (a.labels or "").split(",") if x.strip()]
     table = {k.lower(): v for k, v in cfg.get("level_labels", {}).items()}
@@ -230,19 +234,32 @@ def cmd_level(a):
     if size > limit and level < 3:
         level += 1
         reasons.append(f"diff is {size} lines (limit {limit}), raised one level")
-    if a.refuted and level < 3:
+    late = sorted(n for (_, n), r in ticket.items()
+                  if r["verdict"] == "refuted" and r.get("after_coding"))
+    if (late or a.refuted) and level < 3:
         level += 1
-        reasons.append("an assumption was refuted after coding began, raised one level")
+        reasons.append(f"assumption {late[0]} refuted after coding began (ledger), raised one level"
+                       if late else
+                       "an assumption was refuted after coding began, raised one level")
     if sens:
         level = 3
         reasons.append(touched)
-    print_level(level, files, size, reasons)
+    print_level(level, files, size, reasons, open_assumptions(ticket, level))
 
 
-def print_level(level, files, size, reasons):
+def open_assumptions(ticket, level):
+    """A ticket's unknown assumptions; at level 3 also those only a sample supports."""
+    kinds = ("unknown", "consistent-with-sample") if level == 3 else ("unknown",)
+    return [{"n": n, "verdict": r["verdict"], "evidence": r.get("evidence", "")}
+            for (_, n), r in sorted(ticket.items(), key=lambda kv: str(kv[0][1]))
+            if r["verdict"] in kinds]
+
+
+def print_level(level, files, size, reasons, open_items=()):
     print(json.dumps({"lane": branch(), "level": level, "review": REVIEW[level],
                       "max_rounds": ROUND_CAP[level],
-                      "files_changed": len(files), "diff_lines": size, "reasons": reasons},
+                      "files_changed": len(files), "diff_lines": size, "reasons": reasons,
+                      "open_assumptions": list(open_items)},
                      indent=2))
 
 
@@ -517,13 +534,49 @@ def norm(value, allowed, default):
     return v if v in allowed else default
 
 
-def finding_row(lane, rnd, reviewer, item):
+TEXT_CAP = 2000
+VERDICTS = ["impressed", "not-yet", "annoyed"]
+# A path:line reference inside a finding's detail counts as evidence.
+PATH_LINE = re.compile(r"[\w./\\-]+\.\w+:\d+")
+FILE_LINE = re.compile(r"^(.*?):(\d+)(?:[-:]\d+)*$")
+
+
+def split_file_line(item):
+    """(file, line) from an item's file and line fields; a file such as 'a.py:12' is split.
+    line is an int or None."""
+    file = str(item.get("file") or "").strip()
+    line = item.get("line")
+    if isinstance(line, bool) or not isinstance(line, (int, str)):
+        line = None
+    else:
+        try:
+            line = int(str(line).strip())
+        except ValueError:
+            line = None
+    m = FILE_LINE.match(file)
+    if m and m.group(1):
+        file = m.group(1)
+        if line is None:
+            line = int(m.group(2))
+    return file, (line if line is not None and line > 0 else None)
+
+
+def finding_row(lane, rnd, reviewer, item, level=None):
     title = str(item.get("title") or item.get("claim") or item.get("summary") or "").strip()
     fid = hashlib.sha1(f"{lane}|{rnd}|{reviewer}|{title}".encode("utf-8")).hexdigest()[:8]
-    return {"type": "finding", "id": fid, "at": now(), "lane": lane, "round": rnd,
-            "reviewer": reviewer, "severity": norm(item.get("severity"), SEVERITIES, "medium"),
-            "class": norm(item.get("class"), CLASSES, "unclassified"),
-            "file": str(item.get("file") or ""), "title": title[:300]}
+    file, line = split_file_line(item)
+    detail = str(item.get("detail") or "").strip()[:TEXT_CAP]
+    row = {"type": "finding", "id": fid, "at": now(), "lane": lane, "round": rnd,
+           "reviewer": reviewer, "severity": norm(item.get("severity"), SEVERITIES, "medium"),
+           "class": norm(item.get("class"), CLASSES, "unclassified"),
+           "file": file, "title": title[:300], "detail": detail,
+           "fix": str(item.get("fix") or "").strip()[:TEXT_CAP],
+           "supported": bool((file and line) or PATH_LINE.search(detail))}
+    if line:
+        row["line"] = line
+    if level is not None:
+        row["level"] = level
+    return row
 
 
 def check_round_cap(a):
@@ -537,23 +590,34 @@ def check_round_cap(a):
 
 def cmd_finding(a):
     lane = getattr(a, "lane", None) or branch()
+    level = getattr(a, "level", None)
     if a.action in ("import", "add"):
         check_round_cap(a)
     if a.action == "import":
         data = json.loads(pathlib.Path(a.file).read_text(encoding="utf-8", errors="replace"))
         items = data.get("findings", []) if isinstance(data, dict) else data
-        rows = [finding_row(lane, a.round, a.reviewer, i) for i in items if isinstance(i, dict)]
+        rows = [finding_row(lane, a.round, a.reviewer, i, level) for i in items
+                if isinstance(i, dict)]
         for r in rows:
             append("findings.jsonl", r)
         if not rows:
-            append("findings.jsonl", {"type": "clean-round", "at": now(), "lane": lane,
-                                      "round": a.round, "reviewer": a.reviewer})
+            clean = {"type": "clean-round", "at": now(), "lane": lane,
+                     "round": a.round, "reviewer": a.reviewer}
+            if level is not None:
+                clean["level"] = level
+            append("findings.jsonl", clean)
+        if isinstance(data, dict) and "verdict" in data:
+            verdict = {"type": "verdict", "lane": lane, "round": a.round, "reviewer": a.reviewer,
+                       "level": level, "verdict": norm(data.get("verdict"), VERDICTS, "unrecorded"),
+                       "why": str(data.get("why") or "").strip()[:500], "at": now()}
+            append("findings.jsonl", verdict)
         print(f"[lbo] logged {len(rows)} findings for {lane} round {a.round} ({a.reviewer})")
         for r in rows:
             print(f"  {r['id']}  {r['severity']:<8} {r['class']:<12} {r['title'][:90]}")
     elif a.action == "add":
-        r = finding_row(lane, a.round, a.reviewer, {"title": a.title, "severity": a.severity,
-                                                    "class": a.cls, "file": a.file})
+        r = finding_row(lane, a.round, a.reviewer,
+                        {"title": a.title, "severity": a.severity, "class": a.cls,
+                         "file": a.file, "line": a.line}, level)
         append("findings.jsonl", r)
         print(f"[lbo] logged {r['id']}")
     elif a.action == "dispose":
@@ -561,6 +625,8 @@ def cmd_finding(a):
                "became": a.became, "note": a.note or ""}
         if a.cls:
             row["class"] = norm(a.cls, CLASSES, "unclassified")
+        if a.severity:
+            row["severity"] = a.severity
         append("findings.jsonl", row)
         print(f"[lbo] recorded disposition for {a.id}")
 
@@ -569,6 +635,120 @@ def cmd_escape(a):
     append("findings.jsonl", {"type": "escape", "at": now(), "lane": branch(), "test": a.test,
                               "reason": a.reason})
     print("[lbo] escape logged. Add the path to forced_full or the test to always_run.")
+
+
+# ---------------------------------------------------------------- assumptions
+
+ASSUME_VERDICTS = ["verified", "refuted", "unknown", "consistent-with-sample"]
+
+
+def latest_assumptions(rows, ticket=None):
+    """The newest row for each (ticket, assumption number); a later check replaces an earlier one."""
+    out = {}
+    for r in rows:
+        if r.get("type") == "assumption" and (ticket is None or r.get("ticket") == ticket):
+            out[(r.get("ticket"), r.get("n"))] = r
+    return out
+
+
+def assume_n(v):
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_assume(a):
+    if a.action == "import":
+        data = json.loads(pathlib.Path(a.file).read_text(encoding="utf-8", errors="replace"))
+        items = data.get("assumptions", []) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            sys.exit("lbo: expected a JSON array of {n, verdict, evidence}")
+        lane = a.lane or branch()
+        rows = []
+        for i, item in enumerate(items, 1):
+            n = assume_n(item.get("n")) if isinstance(item, dict) else None
+            if n is None:
+                print(f"[lbo] WARNING: item {i} has no usable \"n\", skipped", file=sys.stderr)
+                continue
+            raw = str(item.get("verdict") or "").strip()
+            verdict = norm(raw, ASSUME_VERDICTS, "unknown")
+            if verdict == "unknown" and raw.lower() != "unknown":
+                print(f"[lbo] WARNING: assumption {n} has verdict {raw!r}, stored as unknown",
+                      file=sys.stderr)
+            rows.append({"type": "assumption", "ticket": a.ticket, "lane": lane, "n": n,
+                         "verdict": verdict,
+                         "evidence": str(item.get("evidence") or "").strip()[:TEXT_CAP],
+                         "checker": a.checker, "after_coding": bool(a.after_coding), "at": now()})
+        for r in rows:
+            append("findings.jsonl", r)
+        print(f"[lbo] logged {len(rows)} assumptions for {a.ticket} ({a.checker}"
+              f"{', after coding began' if a.after_coding else ''})")
+        for v in ASSUME_VERDICTS:
+            print(f"  {v:<22} {sum(r['verdict'] == v for r in rows):>3}")
+        for v in ("refuted", "unknown", "consistent-with-sample"):
+            for r in rows:
+                if r["verdict"] == v:
+                    print(f"  [{v}] {r['n']}: {r['evidence'] or '(no evidence given)'}")
+    elif a.action == "list":
+        latest = latest_assumptions(read_rows("findings.jsonl"), a.ticket)
+        if not latest:
+            print("No assumptions recorded" + (f" for {a.ticket}." if a.ticket else "."))
+        for (t, n), r in sorted(latest.items(), key=lambda kv: (str(kv[0][0]), kv[0][1])):
+            tags = [r.get("checker") or "?"] + (["after coding began"] if r.get("after_coding") else [])
+            print(f"{t}  #{n}  {r['verdict']}  ({', '.join(tags)})  {r.get('evidence', '')[:160]}")
+
+
+# ---------------------------------------------------------------- invariants
+
+LIST_ITEM = re.compile(r"^\s*(?:[-*]|\d+\.)\s")
+TOKEN = re.compile(r"""[^\s`'"()\[\]<>,;|]+""")
+REF_SUFFIX = re.compile(r"(?:::[^:/\\]*|:\d+)+$")
+
+
+def invariant_paths(line):
+    """Path-like tokens in a line: they hold a slash or backslash and end in a file extension,
+    once a trailing ::name or :line is taken off."""
+    out = []
+    for tok in TOKEN.findall(line):
+        tok = REF_SUFFIX.sub("", tok.strip("*").rstrip(".:"))
+        last = re.split(r"[\\/]", tok)[-1]
+        if ("/" in tok or "\\" in tok) and re.search(r"\.\w+$", last):
+            out.append(tok)
+    return out
+
+
+def path_exists_in_repo(rel):
+    base = root().resolve()
+    try:
+        target = (base / rel.replace("\\", "/")).resolve()
+        return target.is_file() and (target == base or base in target.parents)
+    except OSError:
+        return False
+
+
+def cmd_invariants(a):
+    p = lbo_dir() / "invariants.md"
+    if not p.exists():
+        common = git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        alt = pathlib.Path(common).parent / ".lbo" / "invariants.md" if common else None
+        p = alt if alt and alt.exists() else None
+    if p is None:
+        print("No .lbo/invariants.md: nothing to check.")
+        return
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    items = [(i, ln) for i, ln in enumerate(lines, 1) if LIST_ITEM.match(ln)]
+    bad = []
+    for i, ln in items:
+        paths = invariant_paths(ln)
+        if not any(path_exists_in_repo(x) for x in paths):
+            bad.append((i, ln.strip(), paths))
+    for i, ln, paths in bad:
+        why = ("none of " + ", ".join(paths) + " exists") if paths else "no test file path named"
+        print(f"  line {i}: {why}: {ln[:120]}")
+    print(f"{len(items)} invariant lines checked, {len(bad)} without an existing test file.")
+    if bad:
+        sys.exit(1)
 
 
 # ---------------------------------------------------------------- worktrees
@@ -687,12 +867,100 @@ def cmd_worktrees(a):
 
 # ---------------------------------------------------------------- report
 
+def escape_min_full_runs():
+    try:
+        return int(load_cfg().get("escape_min_full_runs", 5))
+    except (SystemExit, TypeError, ValueError):
+        return 5
+
+
+def level_name(v):
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) else "unknown"
+
+
+def level_sort(v):
+    return (1, 0) if level_name(v) == "unknown" else (0, v)
+
+
+def as_round(v):
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def report_evidence(rows, finds):
+    """Sections that show how well the findings are backed, and who is compared with whom."""
+    reviewers = sorted({f.get("reviewer", "?") for f in finds.values()})
+    print("\n## Evidence\n")
+    print("Evidence by reviewer (findings with a file and line, or a path:line in the detail):")
+    print(f"  {'reviewer':<10} {'supported':>9} {'unsupported':>11} {'not recorded':>12}")
+    for rv in reviewers:
+        fs = [f for f in finds.values() if f.get("reviewer", "?") == rv]
+        yes = sum(f.get("supported") is True for f in fs)
+        no = sum(f.get("supported") is False for f in fs)
+        print(f"  {rv:<10} {yes:>9} {no:>11} {len(fs) - yes - no:>12}")
+    cells = {}
+    for f in finds.values():
+        key = (f.get("level"), as_round(f.get("round")), f.get("reviewer", "?"))
+        c = cells.setdefault(key, [0, 0, 0])
+        c[0] += 1
+        c[1] += f.get("severity") in ("high", "critical")
+        c[2] += f.get("real") == "no"
+    for r in rows:
+        if r.get("type") == "clean-round":
+            cells.setdefault((r.get("level"), as_round(r.get("round")),
+                              r.get("reviewer", "?")), [0, 0, 0])
+    print("\nBy reviewer and level (compare reviewers only within the same level and round;"
+          " high or critical uses the corrected severity):")
+    print(f"  {'level':<8} {'round':>5}  {'reviewer':<10} {'findings':>8} {'high/crit':>9} {'not real':>8}")
+    for (lv, rnd, rv), c in sorted(cells.items(), key=lambda kv: (level_sort(kv[0][0]),
+                                                                  kv[0][1], kv[0][2])):
+        print(f"  {level_name(lv):<8} {rnd:>5}  {rv:<10} {c[0]:>8} {c[1]:>9} {c[2]:>8}")
+    order = {s: i for i, s in enumerate(SEVERITIES)}
+    print("\nSeverity corrections by reviewer (raised / lowered after checking):")
+    for rv in reviewers:
+        fs = [f for f in finds.values() if f.get("reviewer", "?") == rv
+              and f.get("severity_reported") in order and f.get("severity") in order]
+        raised = sum(order[f["severity"]] < order[f["severity_reported"]] for f in fs)
+        lowered = sum(order[f["severity"]] > order[f["severity_reported"]] for f in fs)
+        print(f"  {rv:<10} raised {raised}, lowered {lowered}")
+    verdicts = [r for r in rows if r.get("type") == "verdict"]
+    print("\nVerdicts by reviewer:")
+    if not verdicts:
+        print("  none recorded")
+    for rv in sorted({r.get("reviewer", "?") for r in verdicts}):
+        vs = [r.get("verdict") for r in verdicts if r.get("reviewer", "?") == rv]
+        line = ", ".join(f"{v.replace('-', ' ')} {vs.count(v)}" for v in VERDICTS)
+        if vs.count("unrecorded"):
+            line += f", unrecorded {vs.count('unrecorded')}"
+        print(f"  {rv:<10} {line}")
+
+
+def report_assumptions(rows):
+    latest = latest_assumptions(rows)
+    print(f"\n## Assumptions ({len(latest)} checked, latest verdict per ticket and number)\n")
+    if not latest:
+        print("  none recorded")
+        return
+    counts = {v: sum(r["verdict"] == v for r in latest.values()) for v in ASSUME_VERDICTS}
+    for v in ASSUME_VERDICTS:
+        print(f"  {v:<22} {counts[v]:>4}")
+    bad = counts["refuted"] + counts["unknown"]
+    print(f"Refuted or unknown: {bad} of {len(latest)} ({100 * bad / len(latest):.0f}%)")
+    late = sum(r["verdict"] == "refuted" and r.get("after_coding") for r in latest.values())
+    print(f"Refuted after coding began: {late}")
+
+
 def cmd_report(a):
     rows = read_rows("findings.jsonl")
-    finds = {r["id"]: dict(r) for r in rows if r.get("type") == "finding"}
+    finds = {r["id"]: dict(r, severity_reported=r.get("severity")) for r in rows
+             if r.get("type") == "finding"}
     for r in rows:
         if r.get("type") == "disposition" and r.get("id") in finds:
             finds[r["id"]].update({k: v for k, v in r.items() if k in ("real", "became", "class")})
+            if r.get("severity") in SEVERITIES:
+                finds[r["id"]]["severity"] = r["severity"]
     rounds = {}
     for r in rows:
         if r.get("type") in ("finding", "clean-round"):
@@ -725,8 +993,13 @@ def cmd_report(a):
     if became:
         print("Became: " + ", ".join(f"{k} {v}" for k, v in sorted(became.items())))
     escapes = [r for r in rows if r.get("type") == "escape"]
-    print(f"Test selection escapes: {len(escapes)}")
     runs = read_rows("runs.jsonl")
+    full_runs = sum(1 for r in runs if r.get("scope") == "full")
+    print(f"Test selection escapes: {len(escapes)} over {full_runs} full runs")
+    min_full = escape_min_full_runs()
+    if full_runs < min_full:
+        print(f"Test selection is not yet tested: fewer than {min_full} full runs recorded.")
+    report_evidence(rows, finds)
     print(f"\n## Test runs ({len(runs)})\n")
     for scope in ("full", "focused", "proof", "other"):
         rs = [r for r in runs if (r.get("scope") or "other") == scope]
@@ -744,6 +1017,7 @@ def cmd_report(a):
         for lane, rs in sorted(lanes.items()):
             reasons = "; ".join(r["reason"] for r in rs if r.get("reason"))
             print(f"  {len(rs):>3}  {lane}" + (f"  [{reasons}]" if reasons else ""))
+    report_assumptions(rows)
 
 
 # ---------------------------------------------------------------- cli
@@ -763,6 +1037,7 @@ def main():
     p.add_argument("--base")
     p.add_argument("--refuted", action="store_true",
                    help="an assumption was refuted after coding began")
+    p.add_argument("--ticket", help="read this ticket's assumption verdicts from the ledger")
     p.set_defaults(fn=cmd_level)
 
     p = sub.add_parser("tests")
@@ -800,6 +1075,7 @@ def main():
     q.add_argument("--severity", choices=SEVERITIES, required=True)
     q.add_argument("--class", dest="cls", choices=CLASSES, default="unclassified")
     q.add_argument("--file", default="")
+    q.add_argument("--line", type=int, help="line number in --file")
     q.add_argument("--title", required=True)
     q.add_argument("--lane")
     q = fs.add_parser("dispose")
@@ -808,8 +1084,28 @@ def main():
     q.add_argument("--became", choices=["fix", "rule", "test", "invariant", "declined"],
                    default="fix")
     q.add_argument("--class", dest="cls", choices=CLASSES)
+    q.add_argument("--severity", choices=SEVERITIES,
+                   help="the severity after you checked it, when it differs from the reviewer's")
     q.add_argument("--note")
     p.set_defaults(fn=cmd_finding)
+
+    p = sub.add_parser("assume")
+    asub = p.add_subparsers(dest="action", required=True)
+    q = asub.add_parser("import")
+    q.add_argument("file")
+    q.add_argument("--ticket", required=True)
+    q.add_argument("--lane")
+    q.add_argument("--checker", default="codex")
+    q.add_argument("--after-coding", action="store_true",
+                   help="the check was made after coding began")
+    q = asub.add_parser("list")
+    q.add_argument("--ticket")
+    p.set_defaults(fn=cmd_assume)
+
+    p = sub.add_parser("invariants")
+    isub = p.add_subparsers(dest="action", required=True)
+    isub.add_parser("check")
+    p.set_defaults(fn=cmd_invariants)
 
     p = sub.add_parser("escape")
     p.add_argument("--test", required=True)
