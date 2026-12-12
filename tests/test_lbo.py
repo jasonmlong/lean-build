@@ -536,6 +536,45 @@ class LboTest(unittest.TestCase):
         self.assertIn("[consistent-with-sample] 2: 5 rows", r.stdout)
         self.assertNotIn("[verified]", r.stdout)
 
+    def ledger(self, *rows):
+        write(self.repo, ".lbo/findings.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_latest_assumption_follows_time_not_file_order(self):
+        base = {"type": "assumption", "ticket": "T-1", "lane": "l", "n": 1, "evidence": "",
+                "checker": "codex"}
+        self.ledger(
+            dict(base, verdict="refuted", after_coding=True, at="2026-12-11T12:00:00+00:00"),
+            dict(base, verdict="verified", after_coding=False, at="2026-12-11T11:00:00+00:00"))
+        self.assertIn("#1  refuted", lbo(self.repo, "assume", "list").stdout)
+        write(self.repo, "web/src/(app)/card.ts", "y\n")
+        self.assertEqual(self.level("--labels", "ui", "--ticket", "T-1")["level"], 2)
+
+    def test_latest_disposition_follows_time_not_file_order(self):
+        finding = {"type": "finding", "id": "f1", "at": "2026-12-11T09:00:00+00:00", "lane": "l",
+                   "round": 1, "reviewer": "codex", "severity": "high", "class": "semantic",
+                   "file": "a.py", "title": "t"}
+        disp = {"type": "disposition", "id": "f1", "real": "yes", "became": "fix", "note": ""}
+        self.ledger(finding,
+                    dict(disp, severity="low", at="2026-12-11T12:00:00+00:00"),
+                    dict(disp, severity="critical", at="2026-12-11T11:00:00+00:00"))
+        report = lbo(self.repo, "report").stdout
+        self.assertIn(["codex", "1", "/", "0", "/", "0"], self.table_rows(report))
+
+    def test_malformed_assumption_rows_are_skipped_with_a_warning(self):
+        good = {"type": "assumption", "ticket": "T-1", "lane": "l", "n": 1, "verdict": "unknown",
+                "evidence": "e", "checker": "codex", "after_coding": False,
+                "at": "2026-12-11T10:00:00+00:00"}
+        self.ledger(good,
+                    {"type": "assumption", "ticket": "T-1", "n": 1},
+                    {"type": "assumption", "ticket": "T-1", "n": [], "verdict": "refuted"},
+                    {"type": "assumption", "n": 2, "verdict": "refuted"},
+                    {"type": "assumption", "ticket": "T-1", "n": 3, "verdict": "bogus"})
+        for args in (("assume", "list"), ("report",), ("level", "--ticket", "T-1")):
+            r = lbo(self.repo, *args)
+            self.assertIn("4 malformed assumption rows", r.stderr)
+        self.assertIn("#1  unknown", lbo(self.repo, "assume", "list").stdout)
+        self.assertEqual(self.level("--ticket", "T-1")["open_assumptions"][0]["n"], 1)
+
     def test_assume_list_shows_the_latest_verdict(self):
         first = self.write_assumptions([{"n": 1, "verdict": "unknown", "evidence": "no schema"},
                                         {"n": 2, "verdict": "verified", "evidence": "x"}])
@@ -588,6 +627,27 @@ class LboTest(unittest.TestCase):
     def invariants(self, text, check=True):
         write(self.repo, ".lbo/invariants.md", text)
         return lbo(self.repo, "invariants", "check", check=check)
+
+    def test_invariants_check_rejects_files_outside_the_repo(self):
+        outside = pathlib.Path(self.dir) / "outside.py"
+        outside.write_text("x = 1\n", encoding="utf-8")
+        r = self.invariants("- Climbs out. ../outside.py\n"
+                            f"- Absolute. {outside.as_posix()}\n", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("2 invariant lines checked, 2 without", r.stdout)
+        ok = self.invariants("- Inside. backend/../backend/tests/test_auth.py\n")
+        self.assertIn("1 invariant lines checked, 0 without", ok.stdout)
+
+    def test_invariants_check_reads_parentheses_and_quoted_spaces(self):
+        r = self.invariants("- Route group. web/src/(app)/card.test.ts\n"
+                            "- Wrapped (see backend/tests/test_auth.py) here.\n"
+                            "- Linked [the test](backend/tests/test_other.py).\n")
+        self.assertIn("3 invariant lines checked, 0 without", r.stdout)
+        write(self.repo, "backend/tests/my test.py")
+        r = self.invariants("- Spaces. `backend/tests/my test.py`\n"
+                            "- Gone. \"backend/tests/not here.py\"\n", check=False)
+        self.assertIn("2 invariant lines checked, 1 without", r.stdout)
+        self.assertIn("line 2:", r.stdout)
 
     def test_invariants_check_passes_existing_tests_and_fails_missing_ones(self):
         r = self.invariants("# Invariants\n\nProse naming backend/tests/missing.py is ignored.\n\n"

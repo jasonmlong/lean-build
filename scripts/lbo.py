@@ -642,13 +642,37 @@ def cmd_escape(a):
 ASSUME_VERDICTS = ["verified", "refuted", "unknown", "consistent-with-sample"]
 
 
+def stamp(row):
+    """A row's time as an aware datetime. merge=union can put an older row after a newer one,
+    so 'latest' is decided by this, with file order as the tie-break. No time sorts first."""
+    try:
+        t = datetime.datetime.fromisoformat(str(row.get("at", "")))
+        return t.astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+
+
 def latest_assumptions(rows, ticket=None):
-    """The newest row for each (ticket, assumption number); a later check replaces an earlier one."""
-    out = {}
-    for r in rows:
-        if r.get("type") == "assumption" and (ticket is None or r.get("ticket") == ticket):
-            out[(r.get("ticket"), r.get("n"))] = r
-    return out
+    """The newest row for each (ticket, assumption number). A row without a ticket, a usable
+    number or a known verdict is not recorded: it is skipped with a warning."""
+    best, skipped = {}, 0
+    for idx, r in enumerate(rows):
+        if r.get("type") != "assumption":
+            continue
+        n = assume_n(r.get("n"))
+        if not isinstance(r.get("ticket"), str) or n is None or r.get("verdict") not in ASSUME_VERDICTS:
+            skipped += 1
+            continue
+        if ticket is not None and r["ticket"] != ticket:
+            continue
+        key = (r["ticket"], n)
+        rank = (stamp(r), idx)
+        if key not in best or rank >= best[key][0]:
+            best[key] = (rank, dict(r, n=n))
+    if skipped:
+        print(f"[lbo] WARNING: {skipped} malformed assumption rows in findings.jsonl ignored",
+              file=sys.stderr)
+    return {k: v[1] for k, v in best.items()}
 
 
 def assume_n(v):
@@ -702,18 +726,26 @@ def cmd_assume(a):
 # ---------------------------------------------------------------- invariants
 
 LIST_ITEM = re.compile(r"^\s*(?:[-*]|\d+\.)\s")
-TOKEN = re.compile(r"""[^\s`'"()\[\]<>,;|]+""")
+TOKEN = re.compile(r"""[^\s`'"\[\]<>,;|]+""")
+QUOTED = re.compile(r"""`([^`]+)`|"([^"]+)"|'([^']+)'""")
 REF_SUFFIX = re.compile(r"(?:::[^:/\\]*|:\d+)+$")
 
 
 def invariant_paths(line):
     """Path-like tokens in a line: they hold a slash or backslash and end in a file extension,
     once a trailing ::name or :line is taken off."""
-    out = []
+    cands = []
     for tok in TOKEN.findall(line):
-        tok = REF_SUFFIX.sub("", tok.strip("*").rstrip(".:"))
+        tok = tok.strip("*").rstrip(".:")
+        # A parenthesis may belong to the path (web/src/(app)/page.ts) or wrap it: try both.
+        cands += [tok, tok.lstrip("(").rstrip(")")]
+    # Quoted spans keep spaces inside a path.
+    cands += [next(g for g in m if g) for m in QUOTED.findall(line)]
+    out = []
+    for tok in cands:
+        tok = REF_SUFFIX.sub("", tok.strip().rstrip(".:"))
         last = re.split(r"[\\/]", tok)[-1]
-        if ("/" in tok or "\\" in tok) and re.search(r"\.\w+$", last):
+        if ("/" in tok or "\\" in tok) and re.search(r"\.\w+$", last) and tok not in out:
             out.append(tok)
     return out
 
@@ -956,7 +988,8 @@ def cmd_report(a):
     rows = read_rows("findings.jsonl")
     finds = {r["id"]: dict(r, severity_reported=r.get("severity")) for r in rows
              if r.get("type") == "finding"}
-    for r in rows:
+    # The newest disposition wins, by time, since merge=union does not keep file order.
+    for _, r in sorted(enumerate(rows), key=lambda ir: (stamp(ir[1]), ir[0])):
         if r.get("type") == "disposition" and r.get("id") in finds:
             finds[r["id"]].update({k: v for k, v in r.items() if k in ("real", "became", "class")})
             if r.get("severity") in SEVERITIES:
