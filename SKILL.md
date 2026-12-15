@@ -29,6 +29,13 @@ IdeaFlow's business scoping grew from a few real leaks into 103 tickets, about 5
 
 Websites keep their own rule above.
 
+## One owner per piece of work (Jason, 15 December 2026)
+
+1. **No code without a ticket, and no ticket without one owner.** Before starting, set the assignee and move the ticket to In Progress. If someone else already owns it, ask through Bot Orchestrator instead of starting.
+2. **Check first.** Before starting, look at the ticket's assignee and at open pull requests that name the same ticket or touch the same files (`gh pr list`, `gh pr diff`).
+3. **A bug in someone else's work goes to its owner** as a comment on their ticket, not a second fix, unless they agree.
+4. **Label agent work "agents"**, and assign it to the agents' Jira user once it exists.
+
 ## 1. Intake: get the ticket right before any code
 
 Work arrives two ways: a lightweight inbox of small items (a kanban or bug-capture tool) and a tracker for larger work (Jira or similar). Both end at the same place: acceptance criteria and checked assumptions.
