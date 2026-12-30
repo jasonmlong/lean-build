@@ -50,6 +50,7 @@ For any ticket that writes data, the **State and concurrency** block of the temp
 
 ## 2. Build in lanes, with bulk kept out of your context
 
+- **Show where each lane is.** The agent of a workspace sets its own column on Orca's workspace board, with one plain line and no hash, when it starts, when somebody has to look and when it is finished: `orca worktree set --worktree active --workspace-status in-progress --comment 'Building the contact page'`. The columns are `todo`, `in-progress`, `in-review` (a person or another agent has to look) and `completed`. Only its own workspace.
 - **One worktree per lane.** Independent lanes run at the same time, each with its own agent. Launch independent agents together, in one turn.
 - **Isolate, do not queue.** Each lane gets its own test database and its own ports, named in its brief. A shared lock that every lane waits on cost one project half its test time. Serialize only what cannot be isolated, such as a reviewer that allows one call at a time.
 - **Narrow briefs, capped reports** (prompt 4). Each agent gets one lane, the exact files or findings file, the test commands, the environment traps, what it must not touch, and a 150-word report cap. Longer material goes in a file and the report gives the path.
