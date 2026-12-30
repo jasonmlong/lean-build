@@ -195,6 +195,14 @@ def cmd_init(a):
 
 # ---------------------------------------------------------------- level
 
+def path_floor(cfg, files, level, reasons):
+    for pat, floor in cfg.get("min_level_paths", {}).items():
+        if level < floor and any(hit(f, [pat]) for f in files):
+            level = floor
+            reasons.append(f"touches {pat}, raised to {floor}")
+    return level
+
+
 def cmd_level(a):
     cfg = load_cfg()
     ticket = latest_assumptions(read_rows("findings.jsonl"), a.ticket) if a.ticket else {}
@@ -203,11 +211,15 @@ def cmd_level(a):
     more = f" and {len(sens) - 8} more" if len(sens) > 8 else ""
     touched = "sensitive paths touched: " + ", ".join(sens[:8]) + more
     if cfg.get("kind") == "website":
-        reasons = ["project kind is website: no review rounds and no end pass unless the owner asks"]
+        reasons = []
+        level = path_floor(cfg, files, 0, reasons)
+        reasons.insert(0, f"project kind is website, but this lane's files ask for level {level}: "
+                          "review as that level says" if level else
+                          "project kind is website: no review rounds and no end pass unless the owner asks")
         if sens:
             reasons.append(touched + ". If the site now has a dashboard, sign-in or app side, "
                            'it is an app: remove "kind" from .lbo/config.json')
-        print_level(0, files, diff_size(mb), reasons, open_assumptions(ticket, 0))
+        print_level(level, files, diff_size(mb), reasons, open_assumptions(ticket, level))
         return
     labels = [x.strip().lower() for x in (a.labels or "").split(",") if x.strip()]
     table = {k.lower(): v for k, v in cfg.get("level_labels", {}).items()}
@@ -225,10 +237,7 @@ def cmd_level(a):
     if len(modules) >= 3 and level < 2:
         level = 2
         reasons.append(f"touches {len(modules)} modules, raised to 2")
-    for pat, floor in cfg.get("min_level_paths", {}).items():
-        if level < floor and any(hit(f, [pat]) for f in files):
-            level = floor
-            reasons.append(f"touches {pat}, raised to {floor}")
+    level = path_floor(cfg, files, level, reasons)
     size = diff_size(mb)
     limit = cfg.get("size_limit_lines", 600)
     if size > limit and level < 3:
