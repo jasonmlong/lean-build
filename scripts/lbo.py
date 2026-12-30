@@ -154,8 +154,9 @@ def changed(base):
     if not mb:
         sys.exit(f"lbo: cannot find a merge base with '{base}'. Pass --base or fix base_branch.")
     files = set()
-    for args in (["diff", "--name-only", mb], ["ls-files", "--others", "--exclude-standard"]):
-        files.update(x.strip() for x in git(*args).splitlines() if x.strip())
+    # -z: otherwise git quotes a name with other than plain letters, and no glob matches it.
+    for args in (["diff", "--name-only", "-z", mb], ["ls-files", "--others", "--exclude-standard", "-z"]):
+        files.update(x for x in git(*args).split("\0") if x)
     return sorted(f for f in files if not f.startswith(".lbo/")), mb
 
 

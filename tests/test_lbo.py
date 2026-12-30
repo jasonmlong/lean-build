@@ -229,6 +229,15 @@ class LboTest(unittest.TestCase):
         write(self.repo, "web/src/(app)/card.ts", "y\n")
         self.assertEqual(len(self.level("--ticket", "T-1")["open_assumptions"]), 1)
 
+    def test_a_name_with_letters_git_would_quote_still_matches(self):
+        write(self.repo, ".lbo/config.json", json.dumps(
+            dict(CONFIG, kind="website", min_level_paths={"web/src/form/**": 3})))
+        write(self.repo, "web/src/form/caf\u00e9.ts", "y\n")
+        self.assertEqual(self.level()["level"], 3)
+        run(["git", "add", "-A"], self.repo)
+        run(["git", "commit", "-q", "-m", "x"], self.repo)
+        self.assertEqual(self.level()["level"], 3)
+
     def test_focused_selection_matches_by_name_and_quotes_odd_paths(self):
         write(self.repo, "backend/app/services/billing_calc.py", "y\n")
         write(self.repo, "web/src/(app)/card.ts", "y\n")
