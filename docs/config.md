@@ -6,12 +6,12 @@
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `kind` | | `website` for a public-facing website with no dashboard, sign-in or app side: `LBO level` returns level 0 (no review rounds, no end pass) whatever the labels or diff, and notes any sensitive path touched. Remove it once the site gains an app side. Any other value, or none, means the full process |
+| `kind` | | `website` for a public-facing website with no dashboard, sign-in or app side: `LBO level` returns level 0 (no review rounds, no end pass) whatever the labels, size, modules, `default_level`, sensitive paths or refuted assumptions, and notes any sensitive path touched. The one thing that raises it is `min_level_paths`: a changed file that matches gets the level written there. Remove it once the site gains an app side. Any other value, or none, means the full process |
 | `base_branch` | `main` | The branch a lane is compared against. `--base` overrides it per call |
 | `default_level` | `2` | Review level when no label is recognised |
 | `level_labels` | | Map of ticket label to starting review level (0 to 3) |
 | `sensitive_paths` | `[]` | A diff touching any of these is level 3 |
-| `min_level_paths` | `{}` | Map of glob to a minimum level, for example `{"backend/**": 2}` |
+| `min_level_paths` | `{}` | Map of glob to a minimum level, for example `{"backend/**": 2}`. A diff that matches several gets the highest. Works for websites too, for example one risky file |
 | `size_limit_lines` | `600` | A diff with more added plus removed lines goes up one level |
 | `module_depth` | `2` | Path segments that make a "module". Three or more modules touched means at least level 2 |
 | `forced_full` | `[]` | A diff touching any of these runs every suite in full (tier 1 and up) |

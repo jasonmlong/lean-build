@@ -12,7 +12,7 @@ It is a process (`SKILL.md`) plus a tool (`scripts/lbo.py`) that takes the judgm
 
 The script is plain Python with no dependencies. It works on Windows, macOS and Linux.
 
-**Websites are the exception.** A public-facing website with no dashboard, sign-in or app side is kept simple: make it work and check it in the browser. It gets no Codex review rounds and no end pass unless the owner asks for them. Apps are built for the long run: maintainable, secure, well built and ready for future developers, with the full process. A website that gains a dashboard, sign-in or app side counts as an app. Declare a website with `"kind": "website"` in `.lbo/config.json`.
+**Websites are the exception.** A public-facing website with no dashboard, sign-in or app side is kept simple: make it work and check it in the browser. It gets no Codex review rounds and no end pass unless the owner asks for them. Apps are built for the long run: maintainable, secure, well built and ready for future developers, with the full process. A website that gains a dashboard, sign-in or app side counts as an app. Declare a website with `"kind": "website"` in `.lbo/config.json`. A website may still name a risky file in `min_level_paths`; a change to that file gets the level written there.
 
 ## Why it exists
 
@@ -88,7 +88,7 @@ Run from anywhere inside a project checkout or worktree. `LBO` is `python <skill
 
 After the cap, open critical or high findings or a live exposure go to the owner; medium and low become follow-up tickets. Tickets are at most 3 points; each epic has a budget (default 2 weeks, about 40 points), a 25% growth tripwire and a release every 1 to 3 days. See SKILL.md section 0.
 
-The level starts from the ticket's labels. The diff can only raise it: sensitive paths force level 3, and a large diff or a refuted assumption adds one. A project declared as a website (`"kind": "website"`) is always level 0.
+The level starts from the ticket's labels. The diff can only raise it: sensitive paths force level 3, and a large diff or a refuted assumption adds one. A project declared as a website (`"kind": "website"`) is level 0, except when a changed file matches its `min_level_paths`.
 
 ### Test tiers
 

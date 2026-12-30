@@ -88,6 +88,7 @@ Every fix carries a test proven to fail without it (commit, revert the fix, see 
 
 Environment traps: PASTE THE PROJECT'S LIST.
 Stop every server and test run you start.
+Workspace board: set only your own column, with one plain line, when you start, when somebody has to look and when you finish: `orca worktree set --worktree active --workspace-status in-progress --comment 'WHAT YOU ARE DOING'` (todo, in-progress, in-review, completed).
 Report in under 150 words: commit SHAs, one line per finding or criterion, which tests ran.
 Anything longer goes in a file; give the path. Message the conductor when done.
 ```

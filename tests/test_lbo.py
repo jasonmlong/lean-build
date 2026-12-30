@@ -190,7 +190,8 @@ class LboTest(unittest.TestCase):
         self.assertEqual(self.level("--labels", "chore", "--refuted")["level"], 2)
 
     def test_a_website_project_gets_no_review_whatever_the_diff(self):
-        write(self.repo, ".lbo/config.json", json.dumps(dict(CONFIG, kind="website")))
+        write(self.repo, ".lbo/config.json",
+              json.dumps(dict(CONFIG, kind="website", min_level_paths={})))
         write(self.repo, "web/src/(app)/card.ts", "\n".join(str(i) for i in range(80)) + "\n")
         out = self.level("--labels", "security", "--refuted")
         self.assertEqual((out["level"], out["review"]), (0, "Gates only. No reviewer."))
@@ -200,6 +201,42 @@ class LboTest(unittest.TestCase):
         self.assertEqual(out["level"], 0)
         self.assertTrue(any("backend/app/auth/session.py" in r and "it is an app" in r
                             for r in out["reasons"]))
+
+    def test_a_website_gets_the_level_written_for_a_risky_file(self):
+        floors = {"web/src/form/**": 1, "web/src/form/send.ts": 2}
+        write(self.repo, ".lbo/config.json",
+              json.dumps(dict(CONFIG, kind="website", min_level_paths=floors)))
+        write(self.repo, "web/src/(app)/card.ts", "y\n")
+        out = self.level("--labels", "security")
+        self.assertEqual(out["level"], 0)
+        self.assertEqual(out["reasons"],
+                         ["project kind is website: no review rounds and no end pass unless the owner asks"])
+        write(self.repo, "web/src/form/check.ts", "y\n")
+        self.assertEqual(self.level()["level"], 1)
+        write(self.repo, "web/src/form/send.ts", "y\n")
+        out = self.level("--labels", "security", "--refuted")
+        self.assertEqual((out["level"], out["max_rounds"]), (2, 1))
+        self.assertIn("touches web/src/form/send.ts, raised to 2", out["reasons"])
+        self.assertIn("this lane's files ask for level 2", out["reasons"][0])
+        self.assertFalse(any("no review rounds" in r for r in out["reasons"]))
+
+    def test_a_website_at_level_three_lists_sample_only_assumptions(self):
+        write(self.repo, ".lbo/config.json", json.dumps(
+            dict(CONFIG, kind="website", min_level_paths={"web/src/**": 3})))
+        write(self.repo, ".lbo/findings.jsonl", json.dumps(
+            {"type": "assumption", "ticket": "T-1", "n": 1,
+             "verdict": "consistent-with-sample"}) + "\n")
+        write(self.repo, "web/src/(app)/card.ts", "y\n")
+        self.assertEqual(len(self.level("--ticket", "T-1")["open_assumptions"]), 1)
+
+    def test_a_name_with_letters_git_would_quote_still_matches(self):
+        write(self.repo, ".lbo/config.json", json.dumps(
+            dict(CONFIG, kind="website", min_level_paths={"web/src/form/**": 3})))
+        write(self.repo, "web/src/form/caf\u00e9.ts", "y\n")
+        self.assertEqual(self.level()["level"], 3)
+        run(["git", "add", "-A"], self.repo)
+        run(["git", "commit", "-q", "-m", "x"], self.repo)
+        self.assertEqual(self.level()["level"], 3)
 
     def test_focused_selection_matches_by_name_and_quotes_odd_paths(self):
         write(self.repo, "backend/app/services/billing_calc.py", "y\n")
